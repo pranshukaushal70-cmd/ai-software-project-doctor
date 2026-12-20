@@ -185,7 +185,7 @@ See [.env.example](.env.example). The important ones:
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_PREFIX`, `S3_FORCE_PATH_STYLE` | S3-compatible endpoint, region, private bucket, application prefix, and path-style option for providers such as MinIO |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_SESSION_TOKEN` | Server-side object credentials. Use distinct least-privilege credentials for web and workers in production; never expose them to browsers |
 | `S3_REQUEST_TIMEOUT_MS` | S3 request timeout, default 30000 ms, bounded to 1000–120000 ms |
-| `ZIP_UPLOADS_ENABLED` | `false` by default. Set `true` for local ZIP-ingestion development or after production shared storage passes upload, analysis, retry and delete checks |
+| `ZIP_UPLOADS_ENABLED` | Defaults to `false` in the web image and Compose. Set `true` for local ZIP ingestion in Compose or after production shared storage passes upload, analysis, retry and delete checks |
 | `MAX_UPLOAD_MB`, `MAX_EXTRACTED_MB`, `MAX_ZIP_ENTRIES`, `MAX_COMPRESSION_RATIO`, `MAX_FILE_KB` | Ingest safety limits |
 | `CLONE_TIMEOUT_SECONDS`, `CLONE_DEPTH` | Clone limits |
 | `OSV_ENABLED` | `true` (default) checks exact dependency versions against OSV.dev; `false` makes no OSV.dev requests. See [security.md](docs/security.md#outbound-network-osvdev) for what is sent |

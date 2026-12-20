@@ -62,7 +62,7 @@ RUN npm ci --omit=dev --ignore-scripts --workspace @pd/worker
 
 # ---------------------------------------------------------------- runtime: web
 FROM base AS web
-ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0 WORKSPACE_DIR=/data/workspace
+ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0 WORKSPACE_DIR=/data/workspace ZIP_UPLOADS_ENABLED=false
 # Application files stay owned by root (read-only for the app user); only the upload
 # directory and Next.js's cache are writable.
 COPY --from=build /app/apps/web/.next/standalone ./

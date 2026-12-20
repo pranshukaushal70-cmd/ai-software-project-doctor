@@ -109,11 +109,11 @@ Use the repository-root Dockerfile for each Railway application service. Set the
 build argument `APP_TARGET` to `migrate`, `worker`, or `web`; do not put secrets in build
 arguments. Provision private PostgreSQL and Redis services and reference their connection
 variables into the app services. Run one migration service to successful exit before
-deploying web and the analysis worker. Set the web service's `APP_URL` to its exact public
-HTTPS origin and `PORT=3000`; configure Railway's deployment health check as `/api/health`.
-Keep the analysis worker private and set `WORKER_ROLE=analysis`. Close signup after creating
-the initial operator. The exact per-service variables and gated ZIP/sandbox rollout are in
-the Railway section below.
+deploying web and the worker. Set the web service's `APP_URL` to its exact public
+HTTPS origin and `PORT=3000`. Set Railway's deployment health check to `/api/health`.
+Keep the worker private and start with `WORKER_ROLE=all` so both queues have a consumer.
+Close signup after creating the initial operator. See the Railway section below for
+per-service variables and ZIP and sandbox rollout steps.
 
 For local startup, use `node scripts/setup-env.mjs` then
 `docker compose --profile app up -d --build`; the Compose migration job runs before web and
@@ -189,7 +189,7 @@ at the repository-root `Dockerfile`. No separate `railway.toml` or `railway.json
 | Service | Source | `APP_TARGET` | Networking | Health check | Restart policy |
 |---|---|---|---|---|---|
 | `web` | this repository | `web` | Public Railway domain, target port 3000 | `/api/health` | On failure |
-| `analysis-worker` | this repository | `worker` | Private only (no domain, no port) | Docker image probe is loopback-only; Railway integration/ongoing monitoring not verified | On failure |
+| `worker` | this repository | `worker` | Private only (no domain, no port) | Docker image probe is loopback-only. Railway monitoring is unverified. | On failure |
 | `migrate` | this repository | `migrate` | Private only | none | Never (run once per release) |
 | Postgres | Railway PostgreSQL 17 | — | Private only: **no TCP proxy** | — | — |
 | Redis | Railway Redis | — | Private only: **no TCP proxy** | — | — |
@@ -201,38 +201,42 @@ Leave the start commands empty (each image has its own) and run one replica of e
 
 | Service | Variables |
 |---|---|
-| `web` | `APP_TARGET`, `PORT`, `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `APP_URL`, `TRUST_PROXY`, `SIGNUP_ENABLED`, `ZIP_UPLOADS_ENABLED`, `ARTIFACT_STORAGE_DRIVER=s3`, S3 bucket/endpoint/prefix and web-scoped S3 credentials, `SANDBOX_ENABLED=false` until the remote worker is verified, `AI_PROVIDER` and selected provider key/model, `LOG_LEVEL` |
-| `analysis-worker` | `APP_TARGET`, `WORKER_ROLE=analysis`, `DATABASE_URL`, `REDIS_URL`, `ARTIFACT_STORAGE_DRIVER=s3`, same bucket/prefix and worker-scoped S3 credentials, upload limits, `WORKER_CONCURRENCY`, `CLONE_TIMEOUT_SECONDS`, `CLONE_DEPTH`, `OSV_ENABLED`, `LOG_LEVEL`; no Docker socket |
-| `migrate` | `APP_TARGET`, `DATABASE_URL` |
+| `web` | `APP_TARGET=web`, `PORT`, `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `APP_URL`, `TRUST_PROXY`, `SIGNUP_ENABLED`, `ZIP_UPLOADS_ENABLED=false`, `SANDBOX_ENABLED=false`, `AI_PROVIDER` and selected provider settings, `LOG_LEVEL` |
+| `worker` | `APP_TARGET=worker`, `WORKER_ROLE=all`, `DATABASE_URL`, `REDIS_URL`, `SANDBOX_ENABLED=false`, same AI provider settings as web, `WORKER_CONCURRENCY`, `ENGINE_CONCURRENCY`, `CLONE_TIMEOUT_SECONDS`, `CLONE_DEPTH`, `OSV_ENABLED`, `LOG_LEVEL` |
+| `migrate` | `APP_TARGET=migrate`, `DATABASE_URL` |
 
 - `PORT=3000` on `web`, matching the domain's target port: the server listens on `PORT`, which Railway may otherwise
   set to its own value. `APP_URL` must be the exact public origin (`https://<name>.up.railway.app`): every POST,
   including sign-in, is checked against it.
 - `DATABASE_URL` and `REDIS_URL` reference the private connection strings of the Postgres and Redis services. If the
   environment's private network is IPv6-only, ioredis needs `?family=0` on `REDIS_URL`.
-- `ARTIFACT_STORAGE_DRIVER=s3`: keep the bucket private, enable provider-side encryption and require TLS. Use separate
+- The initial URL-only deployment can use the default `ARTIFACT_STORAGE_DRIVER=local`. Before enabling ZIP uploads,
+  set `ARTIFACT_STORAGE_DRIVER=s3` and the same bucket and prefix on the web and workers. Keep the bucket private,
+  enable provider-side encryption and require TLS. Use separate
   web credentials (`PutObject`, `GetObject` for HEAD, `DeleteObject`) and worker credentials (`GetObject`, `DeleteObject`,
   `ListBucket` restricted to the configured prefix). `S3_FORCE_PATH_STYLE=true` is for providers such as MinIO.
-- `ZIP_UPLOADS_ENABLED=false` until a real-provider upload → analysis → retry → deletion smoke test succeeds using the
-  separate web and worker keys; enable it on both services only after that check.
-- `SANDBOX_ENABLED=false` and `SANDBOX_INSTALL_ENABLED=false` on Railway by default. URL analysis, planning and patch
-  generation work; test execution remains review-only until the external engineering worker is verified.
-- After the remote worker is verified, set `SANDBOX_ENABLED=true` on `web` to expose the approval step. Leave it false
-  on the Railway analysis worker, which has no Docker socket. The VM worker uses `WORKER_ROLE=engineering`, the same
-  PostgreSQL/Redis and S3 configuration, and `SANDBOX_ENABLED=true`.
+- Enable `ZIP_UPLOADS_ENABLED=true` on staging web to verify upload, analysis, retry and deletion with the real provider
+  and separate web and worker keys. Enable it on production web after that check passes.
+- Keep `SANDBOX_ENABLED=false` and `SANDBOX_INSTALL_ENABLED=false` during the initial deployment. The Railway worker
+  handles planning and patches for review with its Docker socket unmounted.
+- To enable the sandbox, first verify the VM against isolated staging queues. Pause new engineering submissions
+  during cutover and let active engineering jobs finish. Change the Railway worker to `WORKER_ROLE=analysis`
+  before starting the VM consumer against production queues. The VM runs with `WORKER_ROLE=engineering`, the same
+  PostgreSQL/Redis and S3 configuration, and `SANDBOX_ENABLED=true`. Once it is healthy, set
+  `SANDBOX_ENABLED=true` on web to expose test approval, then resume submissions.
 - `AI_PROVIDER=gemini` with a key from a Google Cloud project without billing, and a small `AI_MAX_REQUESTS`. Leave the
   `ANTHROPIC_*` and `XAI_*` variables unset; nothing falls back to another provider.
 - `SIGNUP_ENABLED` unset (closed). Open it only to create the staging accounts, then close it again.
 - `TRUST_PROXY=false` unless Railway's proxy is confirmed to overwrite `X-Forwarded-For`; until then the per-IP limits
   apply to all clients together.
 
-**Order.** Provision Postgres and Redis, run `migrate` and check that it exits with code 0, then deploy `analysis-worker` and
+**Order.** Provision Postgres and Redis, run `migrate` and check that it exits with code 0, then deploy `worker` and
 `web`. For a release with new migrations, run `migrate` again before redeploying the others. Railway health checks
 run only during a deploy; nothing watches the worker afterwards.
 
 Private service references use Railway's private DNS (`SERVICE_NAME.railway.internal`) and remain inside that
 environment's private network ([Private Networking](https://docs.railway.com/networking/private-networking)). Reference
-the database and Redis connection variables into both `web` and `analysis-worker`; do not add public TCP proxies for either
+the database and Redis connection variables into both `web` and `worker`; do not add public TCP proxies for either
 service. Keep `DATABASE_URL` TLS enabled when the provider's connection URL supports it. `APP_URL` is the public HTTPS
 web origin, not a private hostname.
 
