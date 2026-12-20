@@ -67,6 +67,17 @@ export class ProviderError extends Error {
 
 const DETAIL_MESSAGE_CHARS = 300;
 
+/** Missing or malformed usage is unknown, never a fabricated zero or a negative budget credit. */
+function tokenCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function summedTokens(value: unknown, extra: unknown): number | null {
+  const count = tokenCount(value);
+  const additional = extra === undefined ? 0 : tokenCount(extra);
+  return count === null || additional === null ? null : tokenCount(count + additional);
+}
+
 /** The loggable facts of an SDK API error. */
 function apiErrorDetail(err: InstanceType<typeof Anthropic.APIError>): ProviderErrorDetail {
   const body = err.error as { error?: { message?: unknown } } | undefined;
@@ -148,7 +159,7 @@ export class AnthropicProvider implements CodeEditProvider {
       if (err instanceof Anthropic.APIError) throw new ProviderError("api-error", `The AI provider returned an error (${err.status ?? "network"}).`, detail);
       throw new ProviderError("api-error", "The AI provider could not be reached.");
     }
-    const usage = { inputTokens: response.usage?.input_tokens ?? null, outputTokens: response.usage?.output_tokens ?? null };
+    const usage = { inputTokens: tokenCount(response.usage?.input_tokens), outputTokens: tokenCount(response.usage?.output_tokens) };
     if (response.stop_reason === "refusal") throw new ProviderError("refused", r.what === "plan" ? "The model declined to plan this task." : "The model declined to make this change.");
     if (response.stop_reason === "max_tokens") throw new ProviderError("truncated", `The ${r.what} exceeded the output limit and was cut off.`);
     const text = response.content.map((b) => (b.type === "text" ? b.text : "")).join("");
@@ -205,7 +216,7 @@ interface XaiResponse {
  * carries repository code.
  */
 export class XaiProvider implements CodeEditProvider {
-  readonly name = "xai";
+  readonly name: string;
   readonly model: string;
   /** A real private field: not enumerable, not serialised, not shown when the provider is inspected or logged. */
   readonly #apiKey: string;
@@ -214,7 +225,8 @@ export class XaiProvider implements CodeEditProvider {
   private readonly fetch: FetchLike;
   private readonly counter: RequestCounter;
 
-  constructor(opts: { apiKey: string; model: string; baseUrl?: string; maxRequests?: number | null; fetch?: FetchLike; counter?: RequestCounter }) {
+  constructor(opts: { apiKey: string; model: string; baseUrl?: string; maxRequests?: number | null; fetch?: FetchLike; counter?: RequestCounter; providerName?: "xai" | "openai" }) {
+    this.name = opts.providerName ?? "xai";
     this.model = opts.model;
     // The key is only sent in the Authorization header; it is never logged, stored or returned.
     this.#apiKey = opts.apiKey;
@@ -269,9 +281,9 @@ export class XaiProvider implements CodeEditProvider {
     } catch {
       throw new ProviderError("api-error", "The AI provider returned an unreadable response.");
     }
-    const reasoning = body.usage?.output_tokens_details?.reasoning_tokens ?? 0;
+    const reasoning = this.name === "xai" ? body.usage?.output_tokens_details?.reasoning_tokens : 0;
     // Reasoning tokens are billed as output but reported separately from output_tokens.
-    const usage = { inputTokens: body.usage?.input_tokens ?? null, outputTokens: body.usage?.output_tokens != null ? body.usage.output_tokens + reasoning : null };
+    const usage = { inputTokens: tokenCount(body.usage?.input_tokens), outputTokens: summedTokens(body.usage?.output_tokens, reasoning) };
     const parts = (body.output ?? []).filter((o) => o.type === "message").flatMap((o) => o.content ?? []);
     if (parts.some((p) => p.type === "refusal")) throw new ProviderError("refused", r.what === "plan" ? "The model declined to plan this task." : "The model declined to make this change.");
     if (body.status === "incomplete") {
@@ -308,6 +320,13 @@ export class XaiProvider implements CodeEditProvider {
     message = redactedDetailMessage(message, this.#apiKey);
     const requestId = res.headers.get("x-request-id") ?? res.headers.get("request-id");
     return { status: res.status, type, requestId, message };
+  }
+}
+
+/** OpenAI-compatible Responses endpoint; chat-completions-only servers are not supported. */
+export class OpenAICompatibleProvider extends XaiProvider {
+  constructor(opts: { apiKey: string; model: string; baseUrl?: string; maxRequests?: number | null; fetch?: FetchLike; counter?: RequestCounter }) {
+    super({ ...opts, baseUrl: opts.baseUrl || "https://api.openai.com/v1", providerName: "openai" });
   }
 }
 
@@ -377,8 +396,8 @@ interface GeminiResponse {
 /**
  * Google's Gemini API (`models.generateContent`, which Google states remains fully supported)
  * with JSON-schema output (`responseJsonSchema`). The key goes in the `x-goog-api-key` header,
- * never the URL. Free-tier quotas are per request, so it is never retried and AI_MAX_REQUESTS
- * applies. On the free tier Google may use prompts to improve its products: send only code you
+ * never the URL. A single jittered retry is made for HTTP 503 only; every attempt consumes
+ * AI_MAX_REQUESTS. On the free tier Google may use prompts to improve its products: send only code you
  * may share.
  */
 export class GeminiProvider implements CodeEditProvider {
@@ -391,14 +410,18 @@ export class GeminiProvider implements CodeEditProvider {
   private readonly maxRequests: number | null;
   private readonly fetch: FetchLike;
   private readonly counter: RequestCounter;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly random: () => number;
 
-  constructor(opts: { apiKey: string; model?: string; thinkingLevel?: GeminiThinkingLevel | null; maxRequests?: number | null; fetch?: FetchLike; counter?: RequestCounter }) {
+  constructor(opts: { apiKey: string; model?: string; thinkingLevel?: GeminiThinkingLevel | null; maxRequests?: number | null; fetch?: FetchLike; counter?: RequestCounter; sleep?: (ms: number) => Promise<void>; random?: () => number }) {
     this.model = opts.model || DEFAULT_GEMINI_MODEL;
     this.#apiKey = opts.apiKey;
     this.thinkingLevel = opts.thinkingLevel ?? null;
     this.maxRequests = opts.maxRequests ?? null;
     this.fetch = opts.fetch ?? ((url, init) => fetch(url, init));
     this.counter = opts.counter ?? meteredRequests;
+    this.sleep = opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.random = opts.random ?? Math.random;
   }
 
   generatePlan(context: PlanningContext): Promise<ProviderResult> {
@@ -410,27 +433,33 @@ export class GeminiProvider implements CodeEditProvider {
   }
 
   private async request(r: { system: string; user: string; schema: Record<string, unknown>; maxTokens: number; what: "plan" | "change"; timeoutMs: number }): Promise<ProviderResult> {
-    takeRequest(this.counter, this.maxRequests);
     const declined = r.what === "plan" ? "The model declined to plan this task." : "The model declined to make this change.";
     let res: Response;
-    try {
-      res = await this.fetch(`${GEMINI_BASE_URL}/models/${encodeURIComponent(this.model)}:generateContent`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": this.#apiKey },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: r.system }] },
-          contents: [{ role: "user", parts: [{ text: r.user }] }],
-          generationConfig: {
-            responseMimeType: "application/json",
-            responseJsonSchema: r.schema,
-            maxOutputTokens: r.maxTokens,
-            ...(this.thinkingLevel ? { thinkingConfig: { thinkingLevel: this.thinkingLevel } } : {}),
-          },
-        }),
-        signal: AbortSignal.timeout(r.timeoutMs),
-      });
-    } catch {
-      throw new ProviderError("api-error", "The AI provider could not be reached.");
+    for (let attempt = 0; ; attempt++) {
+      // Count physical attempts, including a retry, against the configured process budget.
+      takeRequest(this.counter, this.maxRequests);
+      try {
+        res = await this.fetch(`${GEMINI_BASE_URL}/models/${encodeURIComponent(this.model)}:generateContent`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": this.#apiKey },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: r.system }] },
+            contents: [{ role: "user", parts: [{ text: r.user }] }],
+            generationConfig: {
+              responseMimeType: "application/json",
+              responseJsonSchema: r.schema,
+              maxOutputTokens: r.maxTokens,
+              ...(this.thinkingLevel ? { thinkingConfig: { thinkingLevel: this.thinkingLevel } } : {}),
+            },
+          }),
+          signal: AbortSignal.timeout(r.timeoutMs),
+        });
+      } catch {
+        throw new ProviderError("api-error", "The AI provider could not be reached.");
+      }
+      if (res.status !== 503 || attempt >= 1) break;
+      // Short equal-jitter backoff, bounded to one retry to avoid hidden usage growth.
+      await this.sleep(250 + Math.floor(this.random() * 250));
     }
     const raw = await res.text().catch(() => "");
     if (!res.ok) {
@@ -455,7 +484,7 @@ export class GeminiProvider implements CodeEditProvider {
     if (finish === "MAX_TOKENS") throw new ProviderError("truncated", `The ${r.what} exceeded the output limit and was cut off.`);
     const u = body.usageMetadata;
     // Thinking tokens are billed as output but reported separately from candidatesTokenCount.
-    const usage = { inputTokens: u?.promptTokenCount ?? null, outputTokens: u?.candidatesTokenCount != null ? u.candidatesTokenCount + (u.thoughtsTokenCount ?? 0) : null };
+    const usage = { inputTokens: tokenCount(u?.promptTokenCount), outputTokens: summedTokens(u?.candidatesTokenCount, u?.thoughtsTokenCount) };
     const text = (candidate?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? "").join("");
     let output: unknown;
     try {
@@ -564,18 +593,21 @@ export interface ProviderEnv {
   XAI_API_KEY?: string;
   XAI_MODEL?: string;
   XAI_BASE_URL?: string;
+  OPENAI_API_KEY?: string;
+  OPENAI_MODEL?: string;
+  OPENAI_BASE_URL?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
   /** Optional thinking level for the Gemini model (GEMINI_MODEL_THINKING_LEVELS); unset keeps the model's default. */
   GEMINI_THINKING_LEVEL?: string;
-  /** Most requests this process may send to a metered provider (xAI, Gemini); unset means no limit. */
+  /** Most requests this process may send to a metered provider (xAI, Gemini, OpenAI); unset means no limit. */
   AI_MAX_REQUESTS?: string;
 }
 
 /** The provider settings from a process environment (only these keys; credentials are never copied elsewhere). */
 export function providerEnvFrom(env: Record<string, string | undefined>): ProviderEnv {
-  const { AI_PROVIDER, ANTHROPIC_API_KEY, ANTHROPIC_MODEL, XAI_API_KEY, XAI_MODEL, XAI_BASE_URL, GEMINI_API_KEY, GEMINI_MODEL, GEMINI_THINKING_LEVEL, AI_MAX_REQUESTS } = env;
-  return { AI_PROVIDER, ANTHROPIC_API_KEY, ANTHROPIC_MODEL, XAI_API_KEY, XAI_MODEL, XAI_BASE_URL, GEMINI_API_KEY, GEMINI_MODEL, GEMINI_THINKING_LEVEL, AI_MAX_REQUESTS };
+  const { AI_PROVIDER, ANTHROPIC_API_KEY, ANTHROPIC_MODEL, XAI_API_KEY, XAI_MODEL, XAI_BASE_URL, OPENAI_API_KEY, OPENAI_MODEL, OPENAI_BASE_URL, GEMINI_API_KEY, GEMINI_MODEL, GEMINI_THINKING_LEVEL, AI_MAX_REQUESTS } = env;
+  return { AI_PROVIDER, ANTHROPIC_API_KEY, ANTHROPIC_MODEL, XAI_API_KEY, XAI_MODEL, XAI_BASE_URL, OPENAI_API_KEY, OPENAI_MODEL, OPENAI_BASE_URL, GEMINI_API_KEY, GEMINI_MODEL, GEMINI_THINKING_LEVEL, AI_MAX_REQUESTS };
 }
 
 /** The configured provider. Throws ProviderError("not-configured") when the chosen provider cannot run. */
@@ -588,7 +620,18 @@ export function createProvider(env: ProviderEnv): LLMProvider {
   }
   if (name === "xai") return createXaiProvider(env);
   if (name === "gemini") return createGeminiProvider(env);
-  throw new ProviderError("not-configured", `Unsupported AI_PROVIDER "${name.slice(0, 40)}"; use "anthropic", "xai", "gemini" or "baseline".`);
+  if (name === "openai") {
+    const apiKey = env.OPENAI_API_KEY?.trim();
+    const model = env.OPENAI_MODEL?.trim();
+    if (!apiKey || !model) throw new ProviderError("not-configured", "AI_PROVIDER=openai needs OPENAI_API_KEY and OPENAI_MODEL.");
+    const baseUrl = env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1";
+    const url = URL.parse(baseUrl);
+    if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+      throw new ProviderError("not-configured", "OPENAI_BASE_URL must be an HTTPS URL without credentials, query or fragment.");
+    }
+    return new OpenAICompatibleProvider({ apiKey, model, baseUrl: url.href, maxRequests: maxRequestsFrom(env) });
+  }
+  throw new ProviderError("not-configured", `Unsupported AI_PROVIDER "${name.slice(0, 40)}"; use "anthropic", "xai", "gemini" or "baseline", or "openai" for a Responses-compatible endpoint.`);
 }
 
 function maxRequestsFrom(env: ProviderEnv): number | null {
@@ -646,7 +689,7 @@ function createXaiProvider(env: ProviderEnv): XaiProvider {
  */
 export function createEditProvider(env: ProviderEnv): CodeEditProvider {
   const name = (env.AI_PROVIDER || "anthropic").trim().toLowerCase();
-  if (name === "baseline") throw new ProviderError("not-configured", "The code engine needs an AI model: AI_PROVIDER=baseline can plan but cannot write code. Set AI_PROVIDER to anthropic (with ANTHROPIC_API_KEY), xai (with XAI_API_KEY and XAI_MODEL) or gemini (with GEMINI_API_KEY).");
+  if (name === "baseline") throw new ProviderError("not-configured", "The code engine needs an AI model: AI_PROVIDER=baseline can plan but cannot write code. Set AI_PROVIDER to anthropic (with ANTHROPIC_API_KEY), xai (with XAI_API_KEY and XAI_MODEL), gemini (with GEMINI_API_KEY), or openai (with OPENAI_API_KEY and OPENAI_MODEL).");
   const provider = createProvider(env);
   if (!("generateEdits" in provider)) throw new ProviderError("not-configured", `AI_PROVIDER "${provider.name}" cannot write code.`);
   return provider as CodeEditProvider;

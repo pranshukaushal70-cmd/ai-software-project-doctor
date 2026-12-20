@@ -1,5 +1,26 @@
 # API
 
+## Repository lifecycle and session management (2026-12-18)
+
+The existing response envelope, session authentication, same-origin mutation checks
+and request IDs apply to these endpoints. Unknown/unowned resources return 404.
+
+| Endpoint | Behavior |
+|---|---|
+| `POST /api/analysis` (JSON) | Existing `url`, `mode`; optional `branch` and full lowercase 40/64-character `commitSha`. Exact commit takes precedence. Nested GitLab groups supported. |
+| `GET /api/repositories/:id/analyses?page=1&pageSize=50` | Owner-scoped newest-first analysis history; maximum page size 200; returns `repository`, `items`, `total`, `page`, `pageSize`. No source or patches. |
+| `POST /api/analysis/:id/retry` | Failed analyses only; creates a new attempt and preserves history/commit selection. Returns 202 with `analysisId`, `status`. Missing retained ZIP: 409, upload again. |
+| `DELETE /api/repositories/:id` | Permanently cascades owned data; active analyses/plans/runs: 409. Uploaded archive is removed, or cleanup is retried by the worker sweep. |
+| `GET /api/auth/sessions` | Up to 100 active owner sessions with dates, browser details and `current`; no token/hash. `Cache-Control: no-store`. |
+| `DELETE /api/auth/sessions` | Rate-limited revocation of the owner's other sessions, keeping this browser signed in. Returns `revoked` count. |
+
+JSON bodies are bounded to 64 KiB. Multipart input is bounded by actual streamed
+bytes to `MAX_UPLOAD_MB` plus 64 KiB overhead before form parsing; the file itself
+still has the original limit. Invalid multipart is 400, oversized bodies 413.
+Repository URLs reject credentials, custom ports, malformed escapes, query/fragment
+and unsupported view paths. Git redirects are disabled. A commit SHA is verified by
+the worker, not assumed valid because it passed the request schema.
+
 All responses use one envelope:
 
 ```json

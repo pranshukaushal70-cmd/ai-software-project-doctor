@@ -1,5 +1,41 @@
 # Security
 
+## December 2026 hardening
+
+- Stream-count JSON bodies (64 KiB) and multipart bodies (upload limit plus 64 KiB)
+  before parsing; a missing or forged Content-Length cannot bypass byte limits.
+- Git clone size monitoring now applies to normal branch analysis as well as exact
+  commit reconstruction. A final measurement catches clones that finish between
+  polling intervals. Disk measurement failure aborts the watcher.
+- Git redirects are disabled so an allowed host cannot redirect ingestion to a
+  different endpoint. Existing HTTPS-only transport and credential isolation remain.
+- Explicit branches are validated again before git invocation. Malformed percent
+  escapes, unsupported view paths, query/fragment and invalid refs fail as client errors.
+- Repository deletion is owner-scoped and guarded against active work; the UI asks
+  for confirmation. Cascades remove patches and reports along with analysis data.
+- Uploaded archives are addressed by opaque UUIDs stored on owner-scoped repository
+  records. Local storage rejects non-regular files and applies restrictive modes;
+  S3 operations remain server-side and read limits are enforced while streaming.
+  Production credentials must be scoped separately for web and workers. Keep the
+  bucket private, encrypted and TLS-only; leave ZIP uploads off until provider-level
+  upload, worker-read, retry and deletion checks pass.
+- Session settings return no token hashes and revoke only the authenticated owner's
+  other sessions. Existing opaque token, Argon2 and CSRF controls remain.
+- Planner/editor prompts treat repository-derived text as untrusted. Deterministic
+  edit validation and persisted approvals remain authoritative.
+- Next.js is upgraded to 16.5.3; Happy DOM to 21.0.4; compatible transitive packages
+  are updated. Effect is overridden to 3.22.1 to fix its ReDoS advisory without
+  downgrading Prisma. `npm audit --json` reported zero advisories after these updates
+  on 2026-12-18. This result is time-specific, not a promise about future advisories.
+
+Private repository authorization is not implemented: do not embed a token in a URL
+or use a shared operator token as a substitute for owner-scoped credentials. No PR
+creation or automatic push is implemented. Dependency installation currently uses
+Docker bridge networking when separately approved; destination-restricted egress
+is still an open security requirement. Do not describe this as restricted registry-only
+access. Docker and live ownership/cascade integration tests need a running isolated
+stack; unit tests alone do not establish host isolation.
+
 ## Threat model
 
 The analyzer processes **untrusted repositories** on behalf of **authenticated users**. Main risks:

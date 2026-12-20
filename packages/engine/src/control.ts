@@ -1,6 +1,5 @@
-import { access } from "node:fs/promises";
 import { createEditProvider, deriveEditScope, hasEditableFiles, ProviderError, type ProviderEnv, type ValidatedPlan } from "@pd/agent";
-import { uploadPath, type FileKind } from "@pd/analyzer";
+import type { FileKind } from "@pd/analyzer";
 import { transitionRun, type Prisma, type PrismaClient } from "@pd/db";
 import type { SandboxConfig, TestSetup } from "@pd/sandbox";
 import {
@@ -14,6 +13,7 @@ import {
   type ExecutionApproval,
 } from "@pd/shared";
 import type { Logger } from "@pd/shared/logger";
+import { artifactStoreFromEnv, type ArtifactStore } from "@pd/storage";
 
 /**
  * The user's side of a code-engine run: start it for an approved plan, approve
@@ -27,6 +27,7 @@ export interface ControlDeps {
   prisma: PrismaClient;
   log: Logger;
   limits: Pick<AnalyzerLimits, "workspaceDir">;
+  storage?: ArtifactStore;
   sandbox: Pick<SandboxConfig, "enabled" | "installEnabled">;
   /** AI provider settings (credentials only checked for presence here; the worker uses them). */
   env: ProviderEnv;
@@ -92,7 +93,8 @@ export async function createRun(deps: ControlDeps, userId: string, planId: strin
   const repo = analysis.repository;
   if ((repo.source === "GITHUB" || repo.source === "GITLAB") && !analysis.commitSha) throw new AppError("CONFLICT", "This analysis did not record its commit; run a new analysis.");
   if (repo.source === "ZIP") {
-    const stored = repo.uploadKey ? await access(uploadPath(deps.limits.workspaceDir, repo.uploadKey)).then(() => true, () => false) : false;
+    const storage = deps.storage ?? artifactStoreFromEnv({ ...process.env, WORKSPACE_DIR: deps.limits.workspaceDir });
+    const stored = repo.uploadKey ? await storage.hasUpload(repo.uploadKey) : false;
     if (!stored) throw new AppError("CONFLICT", "The uploaded archive of this analysis is no longer stored; upload the project again.");
   }
 

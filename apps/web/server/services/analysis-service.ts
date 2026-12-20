@@ -1,17 +1,17 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { ANALYZER_VERSION, uploadPath, uploadsDir } from "@pd/analyzer";
+import { ANALYZER_VERSION } from "@pd/analyzer";
 import { getPrisma, type AnalysisMode } from "@pd/db";
-import { AppError, loadLimits, parseRepositoryUrl } from "@pd/shared";
+import { AppError, loadLimits, parseRepositoryUrl, validateRepositoryBranch } from "@pd/shared";
 import { enqueueAnalysis } from "../queue";
+import { getArtifactStore } from "../storage";
 
 const ZIP_MIME = new Set(["application/zip", "application/x-zip-compressed", "application/octet-stream", "multipart/x-zip", ""]);
 
-async function createAndEnqueue(repositoryId: string, mode: AnalysisMode) {
+async function createAndEnqueue(repositoryId: string, mode: AnalysisMode, commitSha?: string) {
   const prisma = getPrisma();
   const analysis = await prisma.analysis.create({
-    data: { repositoryId, mode, analyzerVersion: ANALYZER_VERSION },
+    data: { repositoryId, mode, analyzerVersion: ANALYZER_VERSION, ...(commitSha ? { commitSha } : {}) },
     select: { id: true, status: true },
   });
   try {
@@ -19,29 +19,31 @@ async function createAndEnqueue(repositoryId: string, mode: AnalysisMode) {
   } catch (err) {
     await prisma.analysis.update({
       where: { id: analysis.id },
-      data: { status: "FAILED", error: "Could not queue the analysis. Please try again." },
+      data: { status: "FAILED", error: "Could not queue the analysis. Please try again.", finishedAt: new Date() },
     });
     throw err;
   }
   return { analysisId: analysis.id, status: "queued" as const };
 }
 
-export async function createAnalysisFromUrl(userId: string, url: string, mode: AnalysisMode) {
+export async function createAnalysisFromUrl(userId: string, url: string, mode: AnalysisMode, selection: { branch?: string; commitSha?: string } = {}) {
   const parsed = parseRepositoryUrl(url);
+  const branch = selection.branch === undefined ? parsed.branch : validateRepositoryBranch(selection.branch);
+  if (selection.commitSha !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(selection.commitSha)) throw new AppError("VALIDATION_ERROR", "Use a full lowercase commit SHA");
   const prisma = getPrisma();
   const source = parsed.host === "github" ? "GITHUB" : "GITLAB";
   const existing = await prisma.repository.findFirst({
-    where: { userId, source, url: parsed.webUrl, branch: parsed.branch ?? null },
+    where: { userId, source, url: parsed.webUrl, branch: branch ?? null },
     select: { id: true },
   });
   const repo = existing
     ? // Touch updatedAt so a re-analysed repository moves to the top of the dashboard.
       await prisma.repository.update({ where: { id: existing.id }, data: { updatedAt: new Date() }, select: { id: true } })
     : await prisma.repository.create({
-        data: { userId, source, url: parsed.webUrl, owner: parsed.owner, name: parsed.name, branch: parsed.branch },
+        data: { userId, source, url: parsed.webUrl, owner: parsed.owner, name: parsed.name, branch },
         select: { id: true },
       });
-  return createAndEnqueue(repo.id, mode);
+  return createAndEnqueue(repo.id, mode, selection.commitSha);
 }
 
 /** Name of the user's demo repository; the worker analyses the bundled demo project for it. */
@@ -73,19 +75,22 @@ export async function createAnalysisFromZip(userId: string, file: File, mode: An
   if (!isZip) throw new AppError("UNSAFE_ARCHIVE", "File is not a valid ZIP archive");
 
   const key = randomUUID();
-  const target = uploadPath(limits.workspaceDir, key);
-  await mkdir(uploadsDir(limits.workspaceDir), { recursive: true });
-  await writeFile(target, bytes, { flag: "wx", mode: 0o600 });
+  const storage = getArtifactStore();
+  await storage.putUpload(key, bytes);
 
   const name = file.name.replace(/\.zip$/i, "").replace(/[^\w.\- ]+/g, "_").slice(0, 100) || "upload";
+  let repositoryCreated = false;
   try {
     const repo = await getPrisma().repository.create({
       data: { userId, source: "ZIP", name, uploadKey: key },
       select: { id: true },
     });
+    repositoryCreated = true;
     return await createAndEnqueue(repo.id, mode);
   } catch (err) {
-    await rm(target, { force: true });
+    // A queue failure has a durable FAILED analysis and can be retried. Unreferenced
+    // uploads still get removed here, or by the orphan sweep after a process crash.
+    if (!repositoryCreated) await storage.deleteUpload(key).catch(() => undefined);
     throw err;
   }
 }

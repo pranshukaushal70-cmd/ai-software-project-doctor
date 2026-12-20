@@ -1,5 +1,6 @@
 import { AppError, analysisModeSchema, createAnalysisFromUrlSchema, loadLimits } from "@pd/shared";
 import { requireApiUser } from "@/server/auth/session";
+import { readBoundedFormData } from "@/server/body";
 import { ok, readJson, route } from "@/server/http";
 import { rateLimit } from "@/server/rate-limit";
 import { createAnalysisFromUrl, createAnalysisFromZip } from "@/server/services/analysis-service";
@@ -24,7 +25,7 @@ export const POST = route(async (req) => {
     if (declared > maxUploadBytes + 64 * 1024) {
       throw new AppError("PAYLOAD_TOO_LARGE", `Archives are limited to ${Math.round(maxUploadBytes / 1024 / 1024)} MB`);
     }
-    const form = await req.formData();
+    const form = await readBoundedFormData(req, maxUploadBytes + 64 * 1024);
     const file = form.get("file");
     if (!(file instanceof File)) throw new AppError("VALIDATION_ERROR", "Attach a .zip file in the 'file' field");
     const mode = analysisModeSchema.parse(form.get("mode") ?? "LOCAL_ONLY");
@@ -33,5 +34,5 @@ export const POST = route(async (req) => {
 
   await rateLimit("analysis", user.id);
   const input = createAnalysisFromUrlSchema.parse(await readJson(req));
-  return ok(await createAnalysisFromUrl(user.id, input.url, input.mode), { status: 202 });
+  return ok(await createAnalysisFromUrl(user.id, input.url, input.mode, { branch: input.branch, commitSha: input.commitSha }), { status: 202 });
 });

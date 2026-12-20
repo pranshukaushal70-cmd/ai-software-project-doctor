@@ -72,8 +72,8 @@ function fakeFetch(respond: () => { status?: number; body: unknown } | Error) {
   return { fetch, calls };
 }
 
-const provider = (fetch: FetchLike, opts: { maxRequests?: number | null; counter?: RequestCounter; model?: string } = {}) =>
-  new GeminiProvider({ apiKey: KEY, model: opts.model, fetch, counter: opts.counter ?? { used: 0 }, maxRequests: opts.maxRequests });
+const provider = (fetch: FetchLike, opts: { maxRequests?: number | null; counter?: RequestCounter; model?: string; sleep?: (ms: number) => Promise<void>; random?: () => number } = {}) =>
+  new GeminiProvider({ apiKey: KEY, model: opts.model, fetch, counter: opts.counter ?? { used: 0 }, maxRequests: opts.maxRequests, sleep: opts.sleep, random: opts.random });
 
 const failure = async (p: Promise<unknown>) => {
   const err = await p.then(() => null, (e: unknown) => e);
@@ -169,16 +169,41 @@ describe("Gemini provider: authentication errors, rate limits and network failur
     expect(calls).toHaveLength(1);
   });
 
-  it("maps network failures and timeouts to a safe message without detail, and 5xx to an API error, each tried once", async () => {
+  it("maps network failures and timeouts to a safe message without detail and does not retry uncertain network or non-503 errors", async () => {
     for (const thrown of [new TypeError("fetch failed"), new DOMException("The operation timed out.", "TimeoutError")]) {
       const { fetch, calls } = fakeFetch(() => thrown);
       const err = await failure(provider(fetch).generatePlan(PLAN_CTX));
       expect(err).toMatchObject({ reason: "api-error", message: "The AI provider could not be reached.", detail: null });
       expect(calls).toHaveLength(1);
     }
-    const { fetch, calls } = fakeFetch(() => googleError(503, "UNAVAILABLE", "The model is overloaded."));
-    expect((await failure(provider(fetch).generatePlan(PLAN_CTX))).message).toBe("The AI provider returned an error (503).");
+    const { fetch, calls } = fakeFetch(() => googleError(500, "INTERNAL", "The service failed."));
+    expect((await failure(provider(fetch).generatePlan(PLAN_CTX))).message).toBe("The AI provider returned an error (500).");
     expect(calls).toHaveLength(1);
+  });
+
+  it("retries one Gemini 503 with jitter, counts every attempt against AI_MAX_REQUESTS and stops at the bound", async () => {
+    let response = 0;
+    const { fetch, calls } = fakeFetch(() => ++response === 1 ? googleError(503, "UNAVAILABLE", "The model is overloaded.") : { body: responseBody(JSON.stringify(PLAN_JSON)) });
+    const counter = { used: 0 };
+    const delays: number[] = [];
+    const result = await provider(fetch, { maxRequests: 2, counter, sleep: async (ms) => { delays.push(ms); }, random: () => 0.5 }).generatePlan(PLAN_CTX);
+    expect(result.output).toEqual(PLAN_JSON);
+    expect(calls).toHaveLength(2);
+    expect(counter.used).toBe(2);
+    expect(delays).toEqual([375]);
+
+    const alwaysUnavailable = fakeFetch(() => googleError(503, "UNAVAILABLE", "The model is overloaded."));
+    const limitedCounter = { used: 0 };
+    const limited = await failure(provider(alwaysUnavailable.fetch, { maxRequests: 1, counter: limitedCounter, sleep: async () => undefined }).generatePlan(PLAN_CTX));
+    expect(limited.reason).toBe("rate-limited");
+    expect(limited.message).toMatch(/AI_MAX_REQUESTS/);
+    expect(alwaysUnavailable.calls).toHaveLength(1);
+    expect(limitedCounter.used).toBe(1);
+
+    const bounded = fakeFetch(() => googleError(503, "UNAVAILABLE", "The model is overloaded."));
+    const final = await failure(provider(bounded.fetch, { maxRequests: 2, counter: { used: 0 }, sleep: async () => undefined }).generatePlan(PLAN_CTX));
+    expect(final.message).toBe("The AI provider returned an error (503).");
+    expect(bounded.calls).toHaveLength(2);
   });
 
   it("removes the key from logged error text and never puts it in the user message", async () => {

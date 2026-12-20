@@ -28,6 +28,21 @@ describe("parseRepositoryUrl", () => {
     expect(parsed).toMatchObject({ host: "gitlab", owner: "group", name: "project", branch: "main" });
   });
 
+  it("supports nested GitLab groups with a canonical clone URL", () => {
+    expect(parseRepositoryUrl("https://gitlab.com/company/team/project.git/-/tree/feature/login")).toMatchObject({
+      owner: "company/team", name: "project", branch: "feature/login", cloneUrl: "https://gitlab.com/company/team/project.git",
+    });
+    expect(parseRepositoryUrl("https://gitlab.com/company/team/project").owner).toBe("company/team");
+  });
+
+  it.each(["https://github.com/o/r%ZZ", "https://github.com/o/r/tree/%E0%A4%A"])("normalizes malformed escapes to validation errors: %s", (input) => {
+    expect(() => parseRepositoryUrl(input)).toThrow(expect.objectContaining({ code: "VALIDATION_ERROR" }));
+  });
+
+  it.each(["https://github.com/o/r/issues", "https://github.com/o/r/tree", "https://gitlab.com/g/r/-/blob/main/a", "https://github.com/o/r?token=secret", "https://github.com/o/r#readme"])("rejects ambiguous non-repository views: %s", (input) => {
+    expect(() => parseRepositoryUrl(input)).toThrow(expect.objectContaining({ code: "VALIDATION_ERROR" }));
+  });
+
   it.each([
     ["not a url", "valid repository URL"],
     ["http://github.com/o/r", "https://"],

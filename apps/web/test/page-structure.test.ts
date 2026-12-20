@@ -2,6 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+vi.mock("next/navigation", async (importOriginal) => ({ ...await importOriginal<typeof import("next/navigation")>(), useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }) }));
+
 /** Page structure for assistive technology: valid lists and landmarks. No database or session. */
 
 const session = vi.hoisted(() => ({ current: null as null | { id: string; name: string; email: string } }));

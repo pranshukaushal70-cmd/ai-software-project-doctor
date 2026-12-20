@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { lstat, mkdir, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { AppError, parseRepositoryUrl } from "@pd/shared";
+import { AppError, parseRepositoryUrl, validateRepositoryBranch } from "@pd/shared";
 
 export interface CloneOptions {
   url: string;
@@ -10,6 +10,8 @@ export interface CloneOptions {
   destDir: string;
   depth: number;
   timeoutMs: number;
+  /** Objects and checked-out files, with a safe default for direct callers. */
+  maxBytes?: number;
 }
 
 export interface CloneResult {
@@ -48,6 +50,8 @@ const HARDENED_CONFIG = [
   "protocol.https.allow=always",
   "submodule.recurse=false",
   "credential.helper=",
+  // Redirects must not turn an allowlisted URL into a request to an internal host.
+  "http.followRedirects=false",
   "filter.lfs.smudge=",
   "filter.lfs.process=",
   "filter.lfs.required=false",
@@ -147,14 +151,25 @@ function killTree(pid: number | undefined, fallback: () => void) {
  */
 export async function cloneRepository(opts: CloneOptions): Promise<CloneResult> {
   const parsed = parseRepositoryUrl(opts.url);
-  const branch = opts.branch ?? parsed.branch;
+  const branch = opts.branch === undefined ? parsed.branch : validateRepositoryBranch(opts.branch);
   const dir = path.resolve(opts.destDir, "repo");
+  const maxBytes = opts.maxBytes ?? 500 * 1024 * 1024;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new AppError("VALIDATION_ERROR", "Invalid repository size limit");
 
   const args = ["clone", "--no-tags", "--single-branch", `--depth=${Math.max(1, Math.floor(opts.depth))}`];
   if (branch) args.push(`--branch=${branch}`);
   args.push("--", parsed.cloneUrl, dir);
 
-  const result = await runGit(args, { cwd: opts.destDir, timeoutMs: opts.timeoutMs });
+  const watcher = watchDirectorySize(dir, maxBytes);
+  let result: RunResult;
+  try {
+    result = await runGit(args, { cwd: opts.destDir, timeoutMs: opts.timeoutMs, signal: watcher.signal });
+  } finally {
+    watcher.stop();
+  }
+  if (result.aborted || (await directorySize(dir)) > maxBytes) {
+    throw new AppError("CLONE_FAILED", `The repository exceeds the ${Math.round(maxBytes / 1024 / 1024)} MB size limit or cannot be safely measured`);
+  }
   if (result.timedOut) {
     throw new AppError("CLONE_FAILED", `Cloning timed out after ${Math.round(opts.timeoutMs / 1000)}s`);
   }
@@ -165,6 +180,7 @@ export async function cloneRepository(opts: CloneOptions): Promise<CloneResult> 
   }
 
   const rev = await runGit(["rev-parse", "HEAD"], { cwd: dir, timeoutMs: 10_000 });
+  if (rev.code !== 0 || rev.timedOut || !COMMIT_SHA.test(rev.stdout.trim())) throw new AppError("CLONE_FAILED", "Could not verify the repository commit");
   return { dir, commitSha: rev.stdout.trim() };
 }
 
@@ -246,7 +262,10 @@ export async function directorySize(dir: string): Promise<number> {
   const pending = [dir];
   while (pending.length) {
     const current = pending.pop()!;
-    const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
+    const entries = await readdir(current, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") return [];
+      throw err;
+    });
     for (const e of entries) {
       const full = path.join(current, e.name);
       if (e.isDirectory()) pending.push(full);
@@ -267,6 +286,7 @@ export function watchDirectorySize(dir: string, maxBytes: number, intervalMs = S
       .then((size) => {
         if (size > maxBytes) controller.abort();
       })
+      .catch(() => controller.abort())
       .finally(() => (busy = false));
   }, intervalMs);
   timer.unref?.();

@@ -34,3 +34,16 @@ e2e/test-results/
 e2e/playwright-report/
 benchmarks/results/local/
 benchmarks/results/ci/
+
+# Local runtime caches and temporary integration-test configuration
+.cache/
+.tmp/
+playwright-transform-cache/
+tsx-hp/
+.e2e-*.env
+.e2e-*.override.yml
+.gemini*.env
+.gemini*.json
+gemini*.local.env
+gemini*.override.json
+gemini*.override.yml

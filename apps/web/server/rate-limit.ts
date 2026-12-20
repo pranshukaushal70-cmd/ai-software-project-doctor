@@ -7,6 +7,7 @@ import { getRedis } from "./redis";
 const POLICIES = {
   login: { points: 10, duration: 15 * 60 },
   signup: { points: 5, duration: 60 * 60 },
+  sessions: { points: 10, duration: 15 * 60 },
   analysis: { points: 20, duration: 60 * 60 },
   upload: { points: 10, duration: 60 * 60 },
   ai: { points: 30, duration: 60 * 60 },

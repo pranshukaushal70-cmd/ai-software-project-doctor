@@ -28,6 +28,8 @@ export type AnalysisMode = z.infer<typeof analysisModeSchema>;
 export const createAnalysisFromUrlSchema = z.object({
   url: z.string().trim().min(1).max(500),
   mode: analysisModeSchema.default("LOCAL_ONLY"),
+  branch: z.string().trim().min(1).max(200).optional(),
+  commitSha: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/, "Use a full lowercase commit SHA").optional(),
 });
 
 export const idSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/);

@@ -1,11 +1,11 @@
-import { rm } from "node:fs/promises";
 import path from "node:path";
-import { ANALYZER_VERSION, cloneRepository, createWorkspace, uploadPath, type Workspace } from "@pd/analyzer";
+import { ANALYZER_VERSION, cloneRepository, fetchCommit, createWorkspace, type Workspace } from "@pd/analyzer";
 import { runAnalyzers } from "@pd/analyzer/run";
 import { scoringWeights } from "@pd/analyzer/scoring";
 import type { AnalysisStage, Prisma, PrismaClient } from "@pd/db";
 import { AppError, stageProgress, type AnalyzerLimits } from "@pd/shared";
 import type { Logger } from "@pd/shared/logger";
+import { artifactStoreFromEnv, type ArtifactStore } from "@pd/storage";
 import { copyDemoProject, DEFAULT_DEMO_DIR, extractUpload } from "@pd/engine";
 import {
   buildArchitectureEdgeRows,
@@ -30,6 +30,7 @@ export interface PipelineDeps {
   prisma: PrismaClient;
   limits: AnalyzerLimits;
   log: Logger;
+  storage?: ArtifactStore;
   /** HTTP client for the OSV.dev lookup; defaults to the global fetch. Tests inject a fake so they never touch the network. */
   fetch?: typeof fetch;
   /** The bundled demo project analysed for DEMO repositories; defaults to `demo/storefront` in this repository. */
@@ -48,6 +49,7 @@ async function insertInBatches<T>(rows: T[], insert: (batch: T[]) => Promise<unk
 
 export async function runAnalysis(analysisId: string, deps: PipelineDeps): Promise<void> {
   const { prisma, limits } = deps;
+  const storage = deps.storage ?? artifactStoreFromEnv({ ...process.env, WORKSPACE_DIR: limits.workspaceDir });
   const log = deps.log.child({ analysisId });
   const started = Date.now();
 
@@ -70,7 +72,6 @@ export async function runAnalysis(analysisId: string, deps: PipelineDeps): Promi
   });
   const repo = analysis.repository;
   let workspace: Workspace | undefined;
-  let completed = false;
   // Everything after the RUNNING transition is inside the try, so any failure
   // marks the analysis FAILED instead of leaving the UI polling a RUNNING row forever.
   try {
@@ -92,19 +93,23 @@ export async function runAnalysis(analysisId: string, deps: PipelineDeps): Promi
 
     if (repo.source === "GITHUB" || repo.source === "GITLAB") {
       if (!repo.url) throw new AppError("VALIDATION_ERROR", "Repository has no URL");
-      const cloned = await cloneRepository({
+      const sourceOptions = {
         url: repo.url,
         branch: repo.branch ?? undefined,
         destDir: workspace.dir,
         depth: limits.cloneDepth,
         timeoutMs: limits.cloneTimeoutMs,
-      });
+        maxBytes: limits.maxExtractedBytes,
+      };
+      const cloned = analysis.commitSha
+        ? await fetchCommit({ ...sourceOptions, commitSha: analysis.commitSha })
+        : await cloneRepository(sourceOptions);
       root = cloned.dir;
       ingest.commitSha = cloned.commitSha;
       await prisma.analysis.update({ where: { id: analysisId }, data: { commitSha: cloned.commitSha } });
     } else if (repo.source === "ZIP") {
       if (!repo.uploadKey) throw new AppError("VALIDATION_ERROR", "Uploaded archive is missing");
-      const extracted = await extractUpload(limits, repo.uploadKey, path.join(workspace.dir, "src"));
+      const extracted = await extractUpload(limits, repo.uploadKey, path.join(workspace.dir, "src"), storage);
       root = extracted.root;
       Object.assign(ingest, {
         extractedFiles: extracted.extractedFiles,
@@ -184,7 +189,6 @@ export async function runAnalysis(analysisId: string, deps: PipelineDeps): Promi
         finishedAt: new Date(),
       },
     });
-    completed = true;
     log.info({ ms: Date.now() - started }, "analysis completed");
   } catch (err) {
     const message = err instanceof AppError ? err.message : "Analysis failed due to an internal error";
@@ -195,11 +199,6 @@ export async function runAnalysis(analysisId: string, deps: PipelineDeps): Promi
     });
   } finally {
     await workspace?.dispose().catch((err) => log.warn({ err }, "workspace cleanup failed"));
-    if (repo.source === "ZIP" && repo.uploadKey && !completed) {
-      // The archive of a completed analysis is kept until the analysis is deleted, so the code engine
-      // (Phase 8) can rebuild the analysed source; uploads.ts deletes it then. Nothing can use the archive
-      // of a failed analysis, so it is deleted at once.
-      await rm(uploadPath(limits.workspaceDir, repo.uploadKey), { force: true }).catch(() => undefined);
-    }
+    // Failed uploads remain quarantined for the bounded retry window; uploads.ts expires them.
   }
 }

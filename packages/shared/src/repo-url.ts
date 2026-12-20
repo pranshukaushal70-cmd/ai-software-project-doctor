@@ -24,6 +24,14 @@ const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$/;
 const NAME_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const BRANCH_RE = /^(?!.*\.\.)(?![\/-])(?!.*\/$)[A-Za-z0-9._\/-]{1,200}$/;
 
+/** Conservative git ref subset; validated again at the process boundary. */
+export function validateRepositoryBranch(branch: string): string {
+  if (!BRANCH_RE.test(branch) || branch.split("/").some((part) => !part || part.startsWith(".") || part.endsWith(".") || part.endsWith(".lock"))) {
+    throw new AppError("VALIDATION_ERROR", "Branch name contains invalid characters");
+  }
+  return branch;
+}
+
 /**
  * Parse and strictly validate a public GitHub/GitLab repository URL.
  * Only https URLs on the known hosts are accepted, which also prevents the
@@ -52,27 +60,34 @@ export function parseRepositoryUrl(input: string): ParsedRepoUrl {
     throw new AppError("VALIDATION_ERROR", "Only github.com and gitlab.com repositories are supported");
   }
 
-  const segments = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
-  const [owner, rawName, ...rest] = segments;
+  let segments: string[];
+  try {
+    segments = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  } catch {
+    throw new AppError("VALIDATION_ERROR", "Repository URL contains invalid escaping");
+  }
+  if (url.search || url.hash) throw new AppError("VALIDATION_ERROR", "Repository URL must not include a query or fragment");
+  // GitLab separates repository paths from tree views with /-/; groups may nest.
+  const separator = host === "gitlab" ? segments.indexOf("-") : -1;
+  const repoSegments = host === "gitlab" ? (separator < 0 ? segments : segments.slice(0, separator)) : segments.slice(0, 2);
+  const rawName = repoSegments.at(-1);
+  const owners = repoSegments.slice(0, -1);
+  const owner = owners.join("/");
+  const rest = host === "gitlab" ? (separator < 0 ? [] : segments.slice(separator + 1)) : segments.slice(2);
   if (!owner || !rawName) {
     throw new AppError("VALIDATION_ERROR", "URL must include both owner and repository name");
   }
   const name = rawName.replace(/\.git$/i, "");
-  if (!OWNER_RE.test(owner) || !NAME_RE.test(name) || name === "." || name === "..") {
+  if (owners.some((part) => !OWNER_RE.test(part)) || !NAME_RE.test(name) || name === "." || name === "..") {
     throw new AppError("VALIDATION_ERROR", "Repository owner or name contains invalid characters");
   }
 
   let branch: string | undefined;
   // github.com/o/r/tree/<branch>   gitlab.com/o/r/-/tree/<branch>
-  const treeIndex = rest[0] === "-" ? 1 : 0;
-  if (rest[treeIndex] === "tree" && rest.length > treeIndex + 1) {
-    branch = rest.slice(treeIndex + 1).join("/");
-    if (!BRANCH_RE.test(branch)) {
-      throw new AppError("VALIDATION_ERROR", "Branch name contains invalid characters");
-    }
-  } else if (host === "gitlab" && rest.length > 0 && rest[0] !== "-") {
-    // GitLab supports nested groups (group/subgroup/repo); keep it simple and explicit.
-    throw new AppError("VALIDATION_ERROR", "Nested GitLab groups are not supported yet");
+  if (rest[0] === "tree" && rest.length > 1) {
+    branch = validateRepositoryBranch(rest.slice(1).join("/"));
+  } else if (rest.length > 0 || separator >= 0) {
+    throw new AppError("VALIDATION_ERROR", "Use a repository URL or a /tree/<branch> URL");
   }
 
   const canonicalHost = host === "github" ? "github.com" : "gitlab.com";

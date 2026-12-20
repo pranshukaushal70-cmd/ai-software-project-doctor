@@ -138,13 +138,13 @@ docker compose --profile app exec -T worker node -e 'const e=process.env; consol
 sandbox tests). The default, `gemini-3.8-flash`, took 217 s for a plan against the planner's 300 s timeout and its code
 editing is unverified. `GEMINI_THINKING_LEVEL` (optional) accepts only the levels Google documents for the model
 (`gemini-3.8-flash`: `low`, `medium`, `high`; `gemini-3.5-flash-lite`: `minimal`, `low`, `medium`, `high`); unset, the
-model's default applies and no thinking setting is sent. **It has been tested with mocked requests only**: the request
-field matches Google's documentation, but no real Gemini request has used it, so live API compatibility and any effect
-on speed are unverified. Leave it empty for the demo.
+model's default applies and no thinking setting is sent. Live planning and code editing were verified with
+`gemini-3.5-flash-lite` using the model's default thinking behavior; the optional thinking-level setting itself has
+only been checked against mocked requests. Leave it empty for the demo.
 
-**Requests.** Each plan is one request and each code-engine iteration one more. The provider never retries, and
-`AI_MAX_REQUESTS` stops the worker after that many requests until it restarts (`docker compose --profile app restart
-worker`). Repairs happen only if you tick the repair option at the test approval.
+**Requests.** Each plan is one request and each code-engine iteration one more. Gemini makes at most one jittered retry
+for HTTP 503; every attempt counts against `AI_MAX_REQUESTS`. The cap stops further requests until the worker restarts
+(`docker compose --profile app restart worker`). Repairs happen only if you tick the repair option at the test approval.
 
 **When Gemini fails** (the plan or run shows the message; the worker log has the details, without the key):
 

@@ -3,6 +3,43 @@
 What has been verified, phase by phase, with the dates of the end-to-end checks. The current totals are in the
 [README](../README.md#verification-status); how to run each suite is in [testing.md](testing.md).
 
+## Live integration and final local checks (2026-12-20)
+
+Using the existing authorized Gemini credential in an isolated local E2E stack, with a three-attempt per-process cap
+for the source-repair run. No key was emitted in logs or committed.
+
+| Check | Result |
+|---|---|
+| Public GitHub | Playwright cloned and analysed `octocat/Hello-World`; analysis completed and indexed the actual README. |
+| Repository lifecycle | The focused API E2E spec passed 3/3: malicious ZIP failure/retry/history, repository deletion, and logout/session revocation. |
+| Live Gemini test-only change | Gemini 3.5 Flash-Lite returned an evidence-validated plan and a validated patch scoped to `test/math.test.js`. After approval, Docker sandbox ran `npm test`, network disabled: 2 passed, 0 failed. |
+| Live Gemini source repair | On the deliberately failing `tiny-node-failing` fixture, the validated patch changed `src/math.js` from `return a + b` to `return a - b`. After approval, Docker sandbox ran `npm test`, network disabled: 2 passed, 0 failed. No product source was changed by the generated patch. |
+| Patch/report retrieval | Authenticated live patch download returned 200 (`text/x-diff`). A run report exported as Markdown and JSON; both returned 200. |
+| Current unit suite | 947 passed, 4 skipped; 80 files (one whole file skipped). The four real Docker tests were separately executed in the 23-test sandbox suite. |
+| Typecheck, lint, build | Workspace TypeScript checks passed. Root `lint` aliases typecheck (no separate lint engine is configured). Production build passed, including all 24 static pages; fonts downloaded at build time. |
+| Local host | The main app returned 200 on `localhost:3000` and `/api/health`; the production worker was rebuilt from current source and started. |
+
+The full deterministic Playwright results remain sandbox off 34 passed / 4 skipped and sandbox on 37 passed / 1 expected
+skip; the new lifecycle file adds 3/3. The E2E containers were stopped without removing their PostgreSQL, Redis or
+workspace volumes. Railway was not deployed; its hosting requirements and limits are in [deployment.md](deployment.md).
+
+## Production shared-storage preparation (2026-12-20)
+
+| Check | Result |
+|---|---|
+| Local and S3-compatible artifact contract | 6 tests passed: bounded local CRUD, invalid key rejection, signed S3-compatible PUT/HEAD/GET/LIST/DELETE, size limits, independent worker access, and HTTPS enforcement for remote endpoints. No real bucket or provider credentials were used. |
+| Storage integration regression | 7 targeted files, 36 tests passed across storage, archive materialization, analysis pipeline, retention cleanup, web upload retention, repository ownership/lifecycle, and worker health. |
+| Compose validation | Root Compose and `docker-compose.sandbox-worker.yml` both passed `docker compose config --quiet` using placeholder values; this validates YAML/interpolation only, not container startup or host isolation. |
+| Workspace typecheck | `npm.cmd run typecheck` completed successfully across all workspaces, including `@pd/storage`, web, worker, and e2e. |
+| Production web build | Latest `npm.cmd run build` passed; Next.js compiled all routes and generated all 24 static pages. The storage adapter's runtime workspace path no longer triggers whole-project tracing. |
+| Production dependency audit | `npm.cmd audit --omit=dev --offline --json` exited 0 with 0 production advisories (284 production dependencies). |
+| Whitespace check | `git diff --check` passed; Git printed only existing LF/CRLF normalization warnings. |
+
+Production S3 and the Linux sandbox host remain unverified because no provider bucket,
+Railway project, or external host was available. Keep `ZIP_UPLOADS_ENABLED=false` and
+`SANDBOX_ENABLED=false` in production until the staged checks in [deployment.md](deployment.md)
+are completed. The worker Docker socket is never added to the public web service.
+
 ## Brand-link fix (2026-10-19)
 
 PR #17 (`13f9d59`, merged as `e39fe7e`): the logo in the signed-in header (`app/(app)/layout.tsx`) linked to

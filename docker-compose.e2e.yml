@@ -47,6 +47,8 @@ services:
       # Never hand a real xAI or Gemini key from the shell to the stub stack.
       XAI_API_KEY: ""
       GEMINI_API_KEY: ""
+      OPENAI_API_KEY: ""
+      ZIP_UPLOADS_ENABLED: "true"
       OSV_ENABLED: "false"
       # The tests register their own users.
       SIGNUP_ENABLED: "true"
