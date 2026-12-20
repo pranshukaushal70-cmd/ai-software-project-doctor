@@ -17,6 +17,8 @@ services:
       XAI_API_KEY: ""
       GEMINI_API_KEY: ""
       OPENAI_API_KEY: ""
+      # The benchmark uploads its own ZIP fixtures into this isolated stack.
+      ZIP_UPLOADS_ENABLED: "true"
       # Deterministic analysis input: no OSV.dev lookups.
       OSV_ENABLED: "false"
       # The benchmark registers its own users.

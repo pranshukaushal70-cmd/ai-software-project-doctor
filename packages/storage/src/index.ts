@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import os from "node:os";
 import { lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { addAbortSignal, Readable } from "node:stream";
 import {
   DeleteObjectCommand,
   GetObjectCommand,
@@ -189,11 +190,21 @@ export class S3ArtifactStore implements ArtifactStore {
   }
 
   async readUpload(key: string, maxBytes: number): Promise<Buffer> {
+    const signal = AbortSignal.timeout(this.options.requestTimeoutMs ?? 30_000);
     try {
-      const result = await this.#send(new GetObjectCommand({ Bucket: this.options.bucket, Key: this.#key(key) })) as { ContentLength?: number; Body?: AsyncIterable<Uint8Array> };
-      if (result.ContentLength !== undefined && result.ContentLength > maxBytes) throw new UploadTooLargeError();
-      if (!result.Body) throw new MissingUploadError();
-      return await collectBounded(result.Body as AsyncIterable<Uint8Array>, maxBytes);
+      const result = await this.#client.send(
+        new GetObjectCommand({ Bucket: this.options.bucket, Key: this.#key(key) }),
+        { abortSignal: signal },
+      );
+      const body = result.Body;
+      if (!body) throw new MissingUploadError();
+      if (!(body instanceof Readable)) throw new Error("S3 response is not a Node.js readable stream");
+      if (result.ContentLength !== undefined && result.ContentLength > maxBytes) {
+        body.destroy();
+        throw new UploadTooLargeError();
+      }
+      // The SDK returns the response at headers. Keep the same deadline for the body.
+      return await collectBounded(addAbortSignal(signal, body), maxBytes);
     } catch (error) {
       if (isMissing(error)) throw new MissingUploadError();
       throw error;

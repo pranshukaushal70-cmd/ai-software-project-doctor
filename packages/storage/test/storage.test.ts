@@ -36,9 +36,13 @@ describe("S3-compatible HTTP adapter", () => {
   let server: ReturnType<typeof createServer>;
   let endpoint: string;
   let store: S3ArtifactStore;
+  let holdDownloadOpen: boolean;
+  let downloadClosed: boolean;
 
   beforeEach(async () => {
     objects.clear();
+    holdDownloadOpen = false;
+    downloadClosed = false;
     server = createServer((req, res) => { void handle(req, res); });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
@@ -46,7 +50,7 @@ describe("S3-compatible HTTP adapter", () => {
     endpoint = `http://127.0.0.1:${address.port}`;
     store = new S3ArtifactStore({
       endpoint, region: "us-east-1", bucket: "private-tests", accessKeyId: "test-access", secretAccessKey: "test-secret",
-      forcePathStyle: true, prefix: "tenant-a/project-doctor",
+      forcePathStyle: true, prefix: "tenant-a/project-doctor", requestTimeoutMs: 1_000,
     });
   });
 
@@ -59,6 +63,7 @@ describe("S3-compatible HTTP adapter", () => {
 
   afterEach(async () => {
     await store.close();
+    server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   });
 
@@ -79,6 +84,20 @@ describe("S3-compatible HTTP adapter", () => {
     const before = objects.size;
     await expect(store.hasUpload("../../escape")).rejects.toThrow("Invalid upload key");
     expect(objects.size).toBe(before);
+  });
+
+  it("closes an oversized response without waiting for the object body", async () => {
+    await store.putUpload(KEY, Buffer.from("12345"));
+    holdDownloadOpen = true;
+    await expect(store.readUpload(KEY, 4)).rejects.toBeInstanceOf(UploadTooLargeError);
+    await expect.poll(() => downloadClosed, { timeout: 1_500 }).toBe(true);
+  });
+
+  it("enforces the download deadline after the response headers arrive", async () => {
+    await store.putUpload(KEY, Buffer.from("12345"));
+    holdDownloadOpen = true;
+    await expect(store.readUpload(KEY, 5)).rejects.toMatchObject({ name: "AbortError" });
+    await expect.poll(() => downloadClosed, { timeout: 1_500 }).toBe(true);
   });
 
   it("shares an uploaded object with an independently configured worker client", async () => {
@@ -122,7 +141,13 @@ describe("S3-compatible HTTP adapter", () => {
     }
     if (req.method === "GET") {
       if (!item) { res.writeHead(404).end(); return; }
-      res.writeHead(200, { "content-type": "application/zip", "content-length": item.body.length }).end(item.body);
+      res.writeHead(200, { "content-type": "application/zip", "content-length": item.body.length });
+      if (holdDownloadOpen) {
+        res.once("close", () => { downloadClosed = true; });
+        res.flushHeaders();
+        return;
+      }
+      res.end(item.body);
       return;
     }
     if (req.method === "DELETE") {
