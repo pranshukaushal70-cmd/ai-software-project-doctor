@@ -1,0 +1,27 @@
+# One free web service only. Apply after the direct Neon migration.
+services:
+  - type: web
+    name: project-doctor-demo
+    runtime: docker
+    plan: free
+    autoDeployTrigger: 'off'
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - { key: APP_TARGET, value: web }
+      - { key: PORT, value: '3000' }
+      - { key: APP_URL, sync: false }
+      - { key: DATABASE_URL, sync: false }
+      - { key: REDIS_URL, sync: false }
+      - { key: JWT_SECRET, generateValue: true }
+      - { key: TRUST_PROXY, value: 'false' }
+      - { key: SIGNUP_ENABLED, value: 'false' }
+      - { key: ARTIFACT_STORAGE_DRIVER, value: local }
+      - { key: ZIP_UPLOADS_ENABLED, value: 'false' }
+      - { key: SANDBOX_ENABLED, value: 'false' }
+      - { key: SANDBOX_INSTALL_ENABLED, value: 'false' }
+      - { key: AI_PROVIDER, value: baseline }
+      - { key: GEMINI_MODEL, value: gemini-3.5-flash-lite }
+      - { key: AI_MAX_REQUESTS, value: '3' }
+      - { key: OSV_ENABLED, value: 'false' }

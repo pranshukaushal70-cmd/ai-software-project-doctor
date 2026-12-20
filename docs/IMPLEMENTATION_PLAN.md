@@ -1,8 +1,7 @@
 # Production completion implementation plan
 
 This is a live implementation and verification record. Existing features are retained;
-unchecked items are requirements, not claims of completion. No deployment, push or
-commit was performed. Live model verification used the existing authorized local
+unchecked items are requirements, not claims of completion. Live model verification used the existing authorized local
 credential with a bounded per-process request cap; no paid infrastructure was
 created.
 
@@ -13,6 +12,54 @@ repair, sandbox tests, repository lifecycle actions and patch/report downloads. 
 not performed. A local/S3-compatible artifact adapter and a dedicated-worker deployment
 template are implemented. Railway ZIP sharing and sandbox execution remain disabled
 until real object storage and the external sandbox host pass staging verification.
+
+## Free hosting preparation (2026-12-21)
+
+- Reviewed current provider terms and chose a single 2 OCPU, 12 GB ARM64
+  Always Free VM as the first option. See [free hosting](free-hosting.md).
+  Oracle account eligibility, card authorization, capacity and the live URL
+  remain external checks. No cloud or billing account was activated.
+- Added the OCI overlay, Caddy, a Render Free Blueprint and a standalone
+  on-demand worker with separate Neon migration and runtime connections.
+  Both profiles use baseline planning by default. Signup, ZIP intake and
+  sandbox execution are closed. R2 requires subscription checkout and is excluded.
+- Verified ARM64 image manifests for Node, Docker CLI, PostgreSQL, Redis and
+  Caddy. Reviewed native lockfile targets. Validated the Compose policy with
+  fixture values, Caddy offline and Render's JSON schema. The ARM workflow
+  exercises native builds, migration, loopback HTTPS, authentication, isolation
+  and worker analysis without cloud credentials. See its PR check for results.
+- A live Oracle deployment, public TLS, Render cold starts, Neon migrations,
+  Upstash queue behavior and free Gemini capacity require separate verification.
+
+## Railway staging preparation (2026-12-21)
+
+- Verified the first-parent merges of PR #21 (`772365c`) and PR #22 (`294fdfc`).
+  Local main, origin/main and the remote main ref matched. All six PR #22 files
+  matched the retained stash `20ae35e`.
+- Added service-specific configs in `deploy/railway/` and validated all three
+  against the live Railway JSON schema. See [deployment](deployment.md#railway-staging)
+  for service variables, migration gate, acceptance tests, monitoring and rollback.
+- Local PostgreSQL reported nine applied migrations. Redis returned PONG with
+  append-only persistence and noeviction. Historical records included 13 Gemini
+  plans with PASSED validation and four Gemini runs with stored changes.
+- The running worker initially refused its health probe and lacked the storage
+  package. The running web image lacked the ZIP default. Rebuilt and replaced
+  only web and worker after checking for idle queues and matching credentials.
+  Both probes returned 200. Both services had sandbox off and no Docker socket.
+  Verified the combined worker role and disabled install gate.
+- Local HTTP smoke passed on two controlled accounts. Verified signup, login,
+  protected cookies, anonymous and cross-origin rejection, disabled ZIP intake,
+  ownership isolation, repository history, logout and session revocation.
+  Confirmed both COMPLETED rows directly in PostgreSQL after logout. The demo
+  scored 69 with 32 findings and public GitHub `sindresorhus/slugify` scored 84
+  with four findings. The analysis queue had zero waiting or active jobs.
+- Verified the base Compose gates and dedicated VM configuration with fixture
+  values. No external VM, live bucket or cloud resource was modified.
+- Blocked on Railway authentication. CLI 5.91.2 required login for both
+  `whoami` and `list`. Verify the existing staging project and no-charge capacity
+  before deployment. Staging migration, HTTPS, authentication, analysis and live
+  Gemini still require a deployed environment. Keep ZIP and sandbox off pending
+  private storage and isolated host checks.
 
 ## Baseline and audit (2026-12-18)
 

@@ -1,0 +1,49 @@
+name: Free host ARM64 smoke
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/oci-arm.yml'
+      - 'docker-compose.oci.yml'
+      - 'deploy/oci/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stack:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build native images and start isolated stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+          export JWT_SECRET="$(openssl rand -hex 32)"
+          export PUBLIC_HOST=localhost FREE_SIGNUP_ENABLED=true
+          dc() { docker compose -f docker-compose.yml -f docker-compose.oci.yml --profile app "$@"; }
+          dc config --quiet
+          dc up -d --build --wait --wait-timeout 180
+          dc ps -a
+          for service in web worker migrate postgres redis caddy; do
+            id="$(dc ps -aq "$service")"
+            test "$(docker image inspect "$(docker inspect -f '{{.Image}}' "$id")" -f '{{.Architecture}}')" = arm64
+            if [ "$service" != caddy ]; then
+              test "$(docker inspect -f '{{len .HostConfig.PortBindings}}' "$id")" = 0
+            fi
+          done
+          dc exec -T postgres psql -U doctor -d project_doctor -Atc 'SELECT count(*) FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL' | grep -x "$(find packages/db/prisma/migrations -name migration.sql | wc -l)"
+          dc exec -T redis redis-cli ping | grep -x PONG
+          dc exec -T worker node -e "if(require('fs').existsSync('/var/run/docker.sock') || process.env.SANDBOX_ENABLED !== 'false') process.exit(1)"
+          for i in {1..30}; do
+            if dc exec -T caddy test -s /data/caddy/pki/authorities/local/root.crt; then break; fi
+            sleep 1
+          done
+          dc cp caddy:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/pd-root.crt"
+          NODE_EXTRA_CA_CERTS="$RUNNER_TEMP/pd-root.crt" node deploy/oci/smoke.mjs
