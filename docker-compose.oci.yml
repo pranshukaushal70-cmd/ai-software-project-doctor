@@ -1,0 +1,118 @@
+# Overlay on docker-compose.yml only. See docs/free-hosting.md.
+name: project-doctor-oci
+
+x-logging: &logs
+  driver: local
+  options: { max-size: "10m", max-file: "3" }
+
+# Replace the base environment to keep local credentials out of public deployments.
+x-runtime: &runtime
+  DATABASE_URL: postgresql://doctor:${POSTGRES_PASSWORD:?Use a fresh hex password}@postgres:5432/project_doctor
+  REDIS_URL: redis://redis:6379
+  WORKSPACE_DIR: /data/workspace
+  ARTIFACT_STORAGE_DRIVER: local
+  ZIP_UPLOADS_ENABLED: "false"
+  SANDBOX_ENABLED: "false"
+  SANDBOX_INSTALL_ENABLED: "false"
+  AI_PROVIDER: ${FREE_AI_PROVIDER:-baseline}
+  GEMINI_API_KEY: ${FREE_GEMINI_API_KEY:-}
+  GEMINI_MODEL: ${FREE_GEMINI_MODEL:-gemini-3.5-flash-lite}
+  AI_MAX_REQUESTS: "3"
+  MAX_UPLOAD_MB: "10"
+  MAX_EXTRACTED_MB: "100"
+  MAX_ZIP_ENTRIES: "5000"
+  CLONE_DEPTH: "50"
+  CLONE_TIMEOUT_SECONDS: "90"
+  OSV_ENABLED: "false"
+
+services:
+  postgres:
+    ports: !reset []
+    environment:
+      POSTGRES_USER: doctor
+      POSTGRES_DB: project_doctor
+    networks: [data]
+    cpus: 1
+    mem_limit: 2g
+    pids_limit: 192
+    logging: *logs
+
+  redis:
+    ports: !reset []
+    networks: [data]
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction", "--maxmemory", "256mb"]
+    cpus: 0.5
+    mem_limit: 768m
+    pids_limit: 64
+    logging: *logs
+
+  migrate:
+    image: project-doctor-migrate:oci
+    environment:
+      DATABASE_URL: postgresql://doctor:${POSTGRES_PASSWORD:?Use a fresh hex password}@postgres:5432/project_doctor
+    networks: [data]
+    cpus: 1
+    mem_limit: 1g
+    pids_limit: 128
+    logging: *logs
+
+  web:
+    image: project-doctor-web:oci
+    ports: !reset []
+    networks: [edge, data]
+    environment: !override
+      <<: *runtime
+      JWT_SECRET: ${JWT_SECRET:?Use a fresh session secret}
+      APP_URL: https://${PUBLIC_HOST:?Set a hostname without scheme or path}
+      TRUST_PROXY: "true"
+      SIGNUP_ENABLED: ${FREE_SIGNUP_ENABLED:-false}
+    cpus: 1
+    mem_limit: 1536m
+    pids_limit: 192
+    logging: *logs
+
+  worker:
+    image: project-doctor-worker:oci
+    networks: [outbound, data]
+    environment: !override
+      <<: *runtime
+      WORKER_ROLE: all
+      WORKER_CONCURRENCY: "1"
+      ENGINE_CONCURRENCY: "1"
+    init: true
+    stop_grace_period: 2m
+    cpus: 1.5
+    mem_limit: 4g
+    pids_limit: 256
+    logging: *logs
+
+  caddy:
+    profiles: ["app"]
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST:?Set the public DNS name}
+    depends_on:
+      web: { condition: service_healthy }
+    ports: ["80:80", "443:443"]
+    networks: [edge]
+    volumes:
+      - ./deploy/oci/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    read_only: true
+    tmpfs: ["/config", "/tmp"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 0.5
+    mem_limit: 256m
+    pids_limit: 64
+    restart: unless-stopped
+    logging: *logs
+
+networks:
+  data: { internal: true }
+  edge: {}
+  outbound: {}
+
+volumes:
+  certificates:
