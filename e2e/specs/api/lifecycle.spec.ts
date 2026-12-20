@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { buildZip } from "../../lib/zip";
 import { Session, sessionCookie } from "../../lib/client";
-import { fixtureAnalysis, poll, users, waitForAnalysis, type AnalysisDto } from "../../lib/flows";
+import { poll, uploadFixture, users, waitForAnalysis, type AnalysisDto } from "../../lib/flows";
 
 test("a public GitHub repository is cloned and analysed by the worker", async () => {
   const { owner } = users();
@@ -54,7 +54,10 @@ test("failed uploaded analyses can be retried and both attempts appear in histor
 
 test("repository deletion removes completed repository data, and logout revokes its session", async () => {
   const { owner, ownerUser } = users();
-  const analysis = await fixtureAnalysis(owner, "tiny-node");
+  // This test deletes its repository. Create a unique archive instead of deleting
+  // fixtureAnalysis's process-wide cached repository, which later engine/report specs reuse.
+  const analysisId = await uploadFixture(owner, "tiny-node");
+  const analysis = await waitForAnalysis(owner, analysisId);
   const deleted = await owner.delete(`/api/repositories/${analysis.repository.id}`);
   expect(deleted.status).toBe(200);
   expect((await owner.get(`/api/analysis/${analysis.id}`)).status).toBe(404);
