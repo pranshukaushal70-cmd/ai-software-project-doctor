@@ -4,6 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { ZodError } from "zod";
 import { AppError, toErrorBody } from "@pd/shared";
 import { createLogger } from "@pd/shared/logger";
+import { readBoundedBody } from "./body";
 
 const log = createLogger("api");
 
@@ -67,8 +68,9 @@ export function route<P = Record<string, never>>(handler: Handler<P>) {
 
 /** Parse a JSON request body; a malformed body is the client's error (400), not a server failure. */
 export async function readJson(req: NextRequest): Promise<unknown> {
+  const bytes = await readBoundedBody(req, 64 * 1024);
   try {
-    return await req.json();
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
     throw new AppError("VALIDATION_ERROR", "Request body must be valid JSON");
   }

@@ -15,6 +15,7 @@ import { loadSandboxConfig, type TestSetup } from "@pd/sandbox";
 import { ACTIVE_RUN_STATUSES, AppError, loadLimits, type EngineeringRunInput, type EngineeringRunStatus, type ExecutionApproval } from "@pd/shared";
 import { createLogger } from "@pd/shared/logger";
 import { enqueueEngineering } from "../queue";
+import { getArtifactStore } from "../storage";
 
 /**
  * Code engine (Phase 8), web side. Approving a plan is the first gate: no change is
@@ -65,6 +66,7 @@ function controlDeps(): ControlDeps {
     prisma: getPrisma(),
     log,
     limits: loadLimits(),
+    storage: getArtifactStore(),
     sandbox: { enabled: sandbox.enabled, installEnabled: sandbox.installEnabled },
     // Credentials come only from the environment; the run controls only check that a model is configured.
     env: providerEnvFrom(process.env),

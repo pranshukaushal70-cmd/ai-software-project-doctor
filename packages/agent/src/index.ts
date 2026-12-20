@@ -19,6 +19,7 @@ export {
   ScriptedProvider,
   XAI_BASE_URL,
   XaiProvider,
+  OpenAICompatibleProvider,
   type AnthropicClientLike,
   type CodeEditProvider,
   type FetchLike,

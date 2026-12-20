@@ -2,6 +2,15 @@
 
 > Diagnose your software before it breaks.
 
+Production completion work is tracked in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+The latest hardening adds bounded streamed request bodies and clones, nested GitLab
+groups, explicit branch/commit selection, repository history/retry/deletion, session
+settings, worker process roles and an OpenAI-compatible Responses provider. Existing
+Prisma client changes are preserved. Production sign-off is still pending live database,
+queue, Docker and end-to-end verification; unchecked plan items are not implemented.
+Database lifecycle: [DATABASE.md](docs/DATABASE.md). AI responsibilities and limitations:
+[AI_AGENTS.md](docs/AI_AGENTS.md).
+
 An engineering-analysis platform that takes a GitHub/GitLab repository URL or a ZIP upload and produces an
 evidence-based health report, then helps fix what it found. Deterministic analysis (parsing, metrics, secret detection,
 dependency and architecture graphs, a repository index) comes first; an LLM is used only afterwards, over that index, to
@@ -140,6 +149,10 @@ the container stack with `docker-compose.sandbox.yml` ([docs/deployment.md](docs
 To present the whole workflow, follow the [demo runbook](docs/demo.md): which repository to use for each part, what to
 check beforehand, and an offline fallback with a model stub.
 
+For Railway and the separately hosted Docker-enabled engineering worker, follow [docs/deployment.md](docs/deployment.md).
+The dedicated worker compose definition is [docker-compose.sandbox-worker.yml](docker-compose.sandbox-worker.yml); it
+publishes no port and mounts the Docker socket only into the worker container on that host.
+
 ## Environment variables
 
 See [.env.example](.env.example). The important ones:
@@ -151,7 +164,8 @@ See [.env.example](.env.example). The important ones:
 | `REDIS_URL` | Redis for the job queue and rate limiting |
 | `JWT_SECRET` | ≥32-char secret used to HMAC session tokens before storage |
 | `SIGNUP_ENABLED` | Account registration: `true` or `false`. Unset: open in development, **closed in production** (including the containers). Signing in is not affected |
-| `AI_PROVIDER` | Planner and code-engine provider: `anthropic` (default; needs `ANTHROPIC_API_KEY`), `xai` (needs `XAI_API_KEY` and `XAI_MODEL`), `gemini` (needs `GEMINI_API_KEY`) or `baseline` (deterministic evidence-only plans, no LLM; cannot write code, so code-engine runs are refused) |
+| `AI_PROVIDER` | Planner and code-engine provider: `anthropic` (default; needs `ANTHROPIC_API_KEY`), `xai` (needs `XAI_API_KEY` and `XAI_MODEL`), `gemini` (needs `GEMINI_API_KEY`), `openai` (needs `OPENAI_API_KEY` and `OPENAI_MODEL`; Responses-compatible HTTPS endpoint), or `baseline` (evidence-only plans; cannot edit) |
+| `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_BASE_URL` | OpenAI-compatible Responses provider. Explicit model required; base URL defaults to `https://api.openai.com/v1`. Strict structured output, `store:false`, request caps; no automatic billable retries. Contract-tested only, no live call verified |
 | `ANTHROPIC_API_KEY` | Optional. Enables LLM planning (Phase 7) and code editing (Phase 8). Needed by the web app (checked) and the worker (used). Read from the environment only; never stored, logged or sent to the browser |
 | `ANTHROPIC_MODEL` | Model for planning and editing, default `claude-opus-5-5` |
 | `XAI_API_KEY` | For `AI_PROVIDER=xai`. Read from the environment only, sent only in the request's `Authorization` header; never stored, logged or sent to the browser. xAI bills every request: check the account's credits first |
@@ -159,14 +173,19 @@ See [.env.example](.env.example). The important ones:
 | `XAI_BASE_URL` | Optional, default `https://api.x.ai/v1` |
 | `GEMINI_API_KEY` | For `AI_PROVIDER=gemini` (a Google AI Studio key). Read from the environment only, sent only in the `x-goog-api-key` header (never in a URL); never stored, logged or sent to the browser. Free of charge only while the key's Google Cloud project has no billing; on the free tier Google may use prompts to improve its products, so send only code you may share |
 | `GEMINI_MODEL` | For `AI_PROVIDER=gemini`, default `gemini-3.8-flash`; it must support structured outputs |
-| `GEMINI_THINKING_LEVEL` | Optional: `minimal`, `low`, `medium` or `high`, accepted only where Google documents the level for the model (`gemini-3.8-flash`: low, medium, high; `gemini-3.5-flash-lite`: all four); anything else stops the provider with a clear error. Unset: no thinking setting is sent and the model uses its default. Tested with mocked requests only; live Gemini API compatibility is unverified |
-| `AI_MAX_REQUESTS` | Optional cap on the xAI or Gemini requests one worker process may send (failed requests count); a restart resets it. Unset: no cap |
+| `GEMINI_THINKING_LEVEL` | Optional: `minimal`, `low`, `medium` or `high`, accepted only where Google documents the level for the selected model. Unset: no thinking setting is sent. Gemini structured planning and editing were verified live with `gemini-3.5-flash-lite` using the model default thinking behavior |
+| `AI_MAX_REQUESTS` | Optional cap on xAI or Gemini HTTP attempts per process (failed requests and the one bounded Gemini 503 retry count); a restart resets it. Unset: no cap |
 | `SANDBOX_ENABLED` | `false` (default): code-engine runs end with a diff and no repository code runs. `true`: approved test runs execute in disposable Docker containers (the worker needs Docker with Linux containers; see [security.md](docs/security.md#known-limitations)) |
 | `SANDBOX_INSTALL_ENABLED` | `false` (default). `true` offers a separately approved, network-enabled dependency install (`npm ci --ignore-scripts`, pip wheels only) |
 | `SANDBOX_RUNTIME`, `SANDBOX_IMAGE_*`, `SANDBOX_*_SECONDS`, `SANDBOX_MEMORY_MB`, `SANDBOX_CPUS`, `SANDBOX_PIDS` | Sandbox runtime (`runc`/`runsc`), digest-pinned images and limits; see [docs/code-engine.md](docs/code-engine.md#configuration) |
 | `ENGINE_CONCURRENCY` | Planner and code-engine jobs the worker runs at once (default 1) |
-| `WORKSPACE_DIR` | Where uploads and clones are stored temporarily (default: OS temp dir) |
-| `ZIP_UPLOADS_ENABLED` | `true` (default) accepts uploaded `.zip` archives; `false` offers repository URLs and the demo only. Turn it off where web and worker do not share `WORKSPACE_DIR` |
+| `WORKER_ROLE`, `WORKER_CONCURRENCY` | `all` (default), `analysis`, or `engineering`; analysis concurrency defaults to 2. Run both roles with shared upload storage when using separate processes; concurrency must be 1–32 |
+| `WORKSPACE_DIR` | Where local-mode uploads, clones and worker temporary workspaces are stored (default: OS temp dir) |
+| `ARTIFACT_STORAGE_DRIVER` | `local` (default, under `WORKSPACE_DIR`) or `s3` for a private S3-compatible ZIP store shared by web and workers |
+| `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_PREFIX`, `S3_FORCE_PATH_STYLE` | S3-compatible endpoint, region, private bucket, application prefix, and path-style option for providers such as MinIO |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_SESSION_TOKEN` | Server-side object credentials. Use distinct least-privilege credentials for web and workers in production; never expose them to browsers |
+| `S3_REQUEST_TIMEOUT_MS` | S3 request timeout, default 30000 ms, bounded to 1000–120000 ms |
+| `ZIP_UPLOADS_ENABLED` | `false` by default. Set `true` for local ZIP-ingestion development or after production shared storage passes upload, analysis, retry and delete checks |
 | `MAX_UPLOAD_MB`, `MAX_EXTRACTED_MB`, `MAX_ZIP_ENTRIES`, `MAX_COMPRESSION_RATIO`, `MAX_FILE_KB` | Ingest safety limits |
 | `CLONE_TIMEOUT_SECONDS`, `CLONE_DEPTH` | Clone limits |
 | `OSV_ENABLED` | `true` (default) checks exact dependency versions against OSV.dev; `false` makes no OSV.dev requests. See [security.md](docs/security.md#outbound-network-osvdev) for what is sent |
@@ -266,18 +285,31 @@ the sandbox off; end to end with the sandbox on.
 | Manual smoke test, before PR #17 was merged | By hand, on the same local app: authentication, repository analysis, planner, reports and responsive layout. Reported as passing. The planner's AI provider was not recorded, so this check does not establish that a real model was used (see below) |
 | Not verified | A screen reader, an automated accessibility scan, real devices |
 
-**Benchmarks and real models.**
+**Current local verification (2026-12-20).**
+
+| Check | Actual result |
+|---|---|
+| Public GitHub and repository lifecycle | Playwright verified a real public GitHub clone/analysis, failed-analysis retry/history, repository deletion, and logout/session revocation. The focused lifecycle file passed 3/3. |
+| Live Gemini plan and test-only patch | `gemini-3.5-flash-lite` produced a repository-context plan and scoped patch; plan and patch validation passed. The Docker sandbox ran the fixture's actual `npm test`, with networking disabled: 2/2 passed. Patch download returned 200; a run report exported as Markdown and JSON (both 200). |
+| Live Gemini source repair | On the deliberately failing `tiny-node-failing` fixture, Gemini planned and patched `src/math.js` (`a + b` to `a - b`). The user-approved Docker sandbox ran `npm test` without network access: 2/2 passed. The change stayed in the isolated fixture workspace. |
+| Unit tests | **947 passed, 4 skipped**, 80 files (the four real-Docker tests are separately exercised). |
+| Real Docker sandbox tests | **23 passed across 2 files**, including the four Docker integration tests. |
+| Playwright | Sandbox off: 34 passed, 4 skipped; sandbox on: 37 passed, 1 expected skip. The new lifecycle spec passed 3/3 separately. |
+| TypeScript and production build | Workspace typecheck passed. `npm run lint` is an alias for the same typecheck, not a separate linter. Next.js production build passed; build-time Google Fonts downloads require network access. |
+| Local application and database | Host `localhost:3000` returned 200; PostgreSQL/Redis health and all nine migrations were verified. |
+
+The live provider check uses a real Gemini API key configured only in the local environment; no key or prompt contents are committed. The exact plan/patch and sandbox evidence is recorded in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md). Railway deployment was prepared but not performed.
+
+**Benchmarks and historical real-model checks.**
 
 | Check | Result |
 |---|---|
 | Detection benchmark (2026-10-08) | Precision 97.3 %, recall 97.3 % ([results](benchmarks/results/detection.md)) |
-| Planner and code-engine evaluation | Stub: 5 of 6 tasks. Real model: two single-task attempts with `claude-opus-5-5` (2026-10-09, 2026-10-10) failed at the planning stage without a provider response; no real-model evaluation has succeeded ([docs/benchmark.md](docs/benchmark.md)) |
-| Real model, single manual checks (2026-10-13, Gemini free tier) | `gemini-3.5-flash-lite`: plan **and code edit verified** (patch applied, sandbox tests 3 of 3, hidden assertion passed). `gemini-3.8-flash` (the configured default): plan verified once; the plan-and-edit attempt was **unsuccessful**: both plan requests were rejected with HTTP 503 (model overloaded), so no edit request was sent and its **code edit is not verified** |
+| Planner and code-engine benchmark | Stub: 5 of 6 tasks. The two earlier `claude-opus-5-5` benchmark attempts failed before a provider response; no broad real-model benchmark has been recorded. The later controlled Gemini checks above are separate guided workflows ([docs/benchmark.md](docs/benchmark.md)) |
+| Real model, earlier manual checks (2026-10-13) | Earlier checks are historical; see the current local verification above for additional live Gemini plan, patch and source-repair evidence. |
 
-The automated planner and code-engine evaluation has run only against the model stub, which runs the real provider code
-over HTTP with scripted responses. Real models have been checked by hand: one complete Gemini code edit with
-`gemini-3.5-flash-lite`, and one plan with `gemini-3.8-flash`, whose code editing remains unverified
-([docs/verification.md](docs/verification.md#real-model-checks-2026-10-13)). Anthropic: two planner requests to
+The repeatable automated planner/code-engine evaluation uses the model stub. Separate live checks now verify Gemini
+planning, scoped test edits, source-code repair and sandbox execution on controlled local fixtures. Anthropic: two planner requests to
 `claude-opus-5-5` were attempted (2026-10-09, 2026-10-10) and both failed without an HTTP response (no status, no
 tokens), so no Anthropic response has been confirmed ([docs/verification.md](docs/verification.md#real-model-checks-2026-10-13)). No xAI
 request is recorded.

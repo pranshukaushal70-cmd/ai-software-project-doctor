@@ -1,5 +1,54 @@
 # Architecture
 
+## Production hardening (2026-12-18)
+
+```mermaid
+flowchart LR
+  Browser --> Web[Next.js UI and API]
+  Web --> DB[(PostgreSQL)]
+  Web --> Queue[(Redis / BullMQ)]
+  Queue --> Analysis[Analysis worker role]
+  Queue --> Engineering[Engineering worker role]
+  Analysis --> Analyzer[Deterministic analyzers and index]
+  Analysis --> DB
+  Engineering --> Engine[Approval state machine]
+  Engine --> Provider[Planner and editor provider]
+  Engine --> Sandbox[Disposable Docker tests]
+  Engine --> DB
+  Web --> Reports[Immutable report snapshots]
+  Reports --> DB
+  Web --> Store[ArtifactStore: local or private S3]
+  Analysis --> Store
+  Engineering --> Store
+```
+
+Worker roles use the same image and repository. `WORKER_ROLE=all` preserves the
+combined default; `analysis` and `engineering` isolate consumers in separate
+processes. Concurrency is validated between 1 and 32. Local upload storage uses the
+shared Compose workspace; separate services use the private S3-compatible adapter
+with the same bucket/prefix and service-scoped credentials. Uploaded archives use opaque
+repository-owned UUID keys, bounded reads, and server-side SDK requests; browsers never
+receive presigned URLs or object-store credentials. `packages/db` and
+`packages/agent` retain their existing ownership and deterministic validation boundaries.
+
+The worker reconciles durable queued analyses, pending plans and approved queued
+run starts every minute, after a 30-second publication grace. Republishing uses
+the web tier's exact BullMQ job IDs; existing jobs are deduplicated. Reconciliation
+does not reset states, grant approvals or replay TESTING/INSTALLING. This closes
+ordinary create-before-publish crash recovery for pending work without a migration;
+it is not a full transactional outbox or a general Redis-loss recovery mechanism.
+
+New repository lifecycle and session APIs are documented in [api.md](api.md).
+Exact commit selection is stored per analysis, then fetched and verified by the
+worker. Upload retry retains failed archives for 24 hours; completed archives
+remain available for code-engine reconstruction. See [DATABASE.md](DATABASE.md).
+
+The AI role matrix and the evaluation of pgvector are in [AI_AGENTS.md](AI_AGENTS.md).
+Keyword and graph retrieval remain the default. Independent semantic review,
+incremental parser/index caching, private repository credential storage and remote
+real-provider bucket credentials remain to be smoke-tested, tracked in
+[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
+
 ## Principles
 
 1. **Deterministic first.** Anything that can be measured is measured by code, not inferred by an LLM.
@@ -37,8 +86,9 @@ lists what actually ran.
 | `@pd/shared` | zod, pino | `constants` subpath is browser-safe; `logger` is server-only |
 | `@pd/analyzer` | shared, yauzl, ignore, web-tree-sitter | ingest (`clone`, `zip`, `workspace`), `scanner`; subpaths `metrics`, `security`, `dependencies`, `architecture`, `practices`, `scoring`, `intelligence` |
 | `@pd/db` | shared, Prisma 7 + `@prisma/adapter-pg` | generated client in `src/generated`, committed; regenerate (`npm run db:generate`) and commit it with every `schema.prisma` change. `transitionRun` (Phase 8) is the only way code-engine run statuses change: a compare-and-set checked against the lifecycle in `@pd/shared/engine`, with the approval gates in its `WHERE` clause and an audit event in the same transaction |
-| `@pd/worker` | agent, analyzer, db, engine, sandbox, shared, bullmq | Two queues: `analysis` (`pipeline.ts` orchestrates stages; `persist.ts` maps analyzer output to rows; supplies `fetch` for OSV.dev) and `engineering` (planner and code-engine jobs from `@pd/engine`, with the AI provider and sandbox from the worker's environment); `uploads.ts` deletes archives no analysis refers to any more; stale code-engine runs are swept every 5 minutes |
-| `@pd/engine` | agent, analyzer, db, sandbox, shared | Code engine (Phase 8), database-aware with injected dependencies: `runEngineJob` (start job: rebuild the analysed source, verify it, generate, validate, apply, store the cumulative patch, wait for test approval; execute job: re-apply the patch with `git apply`, install/test in the sandbox, repair within budget), `executePlanJob` (the planner job), run controls (create, approve or skip tests, cancel, discard), `materialize.ts` (also used by the pipeline for demo copy and archive extraction), the graph loader shared with the web tier, and the stale-run sweep. `@pd/engine/control` is the web tier's entry point and excludes the orchestrator (sandbox, tree-sitter) |
+| `@pd/worker` | agent, analyzer, db, engine, sandbox, storage, shared, bullmq | Two queues: `analysis` (pipeline, persistence and OSV.dev) and `engineering` (planner and code-engine jobs); `uploads.ts` deletes unreferenced local/S3 objects; the worker exposes a loopback-only health check and sweeps stale runs |
+| `@pd/engine` | agent, analyzer, db, sandbox, storage, shared | Code engine with injected dependencies: rebuild and verify source, generate/validate/apply patches, wait for explicit test approval, re-apply the stored patch and execute approved tests; ZIP sources are downloaded via ArtifactStore into bounded per-run temporary workspaces. Control APIs verify owner-scoped availability before starting runs. |
+| `@pd/storage` | analyzer, AWS SDK S3 client | `ArtifactStore` implementations for local filesystem and private S3-compatible object storage: opaque UUID keys, bounded reads, signed server-side operations, listing and deletion for retention. No browser-facing object URL or credential. |
 | `@pd/agent` | analyzer, shared, zod, @anthropic-ai/sdk | Engineering planner: context retrieval, LLM providers, plan schema and validation. Code engine (Phase 8): edit scope from an approved plan, bounded and redacted edit context, edit schema and prompt, `generateEdits` (Anthropic; the baseline cannot edit), deterministic edit validation applied in memory, git-format diffs, and `@pd/agent/checks` (syntax and security re-inspection, worker only because it loads tree-sitter); no database, HTTP or filesystem code |
 | `@pd/sandbox` | analyzer, shared, zod | Code engine (Phase 8): runs a repository's tests in disposable Docker containers (Docker CLI, no SDK): allowlisted commands resolved from the repository's files, pinned images, every isolation flag in `containerArgs`, output sanitised and redacted; `DisabledSandbox` is the default and `FakeSandbox` serves tests. Real-Docker tests run only with `PD_DOCKER_TESTS=1` |
 | `@pd/reports` | analyzer, db, shared | Reports (Phase 9): `collect.ts` (ownership-checked, bounded queries), `build.ts` (pure, deterministic snapshot builder), `sanitize.ts` (redaction of every string), `store.ts` (generation with de-duplication, list, get, latest), `markdown.ts` (escaped export); no web or HTTP code |

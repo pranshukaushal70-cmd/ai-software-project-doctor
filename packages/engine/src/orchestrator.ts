@@ -9,6 +9,7 @@ import { readRepairApproval, transitionRun, type Prisma, type PrismaClient } fro
 import { resolveTestSetup, type ExecutionResult, type SandboxConfig, type SandboxDriver, type TestSetup } from "@pd/sandbox";
 import { isTerminalRunStatus, type AnalyzerLimits, type EngineeringRunStatus } from "@pd/shared";
 import type { Logger } from "@pd/shared/logger";
+import type { ArtifactStore } from "@pd/storage";
 import { loadRepositoryGraph } from "./graph";
 import { materializeRepository } from "./materialize";
 import { readWorkspaceFile, writeWorkspaceFile } from "./workspace-files";
@@ -37,6 +38,7 @@ export interface EngineDeps {
   prisma: PrismaClient;
   log: Logger;
   limits: AnalyzerLimits;
+  storage?: ArtifactStore;
   sandbox: SandboxDriver;
   sandboxConfig: Pick<SandboxConfig, "enabled" | "installEnabled" | "images">;
   /** The configured editing provider (credentials from the worker's environment only). */
@@ -173,7 +175,7 @@ class RunJob {
       const m = await materializeRepository(
         { source: analysis.repository.source, url: analysis.repository.url, uploadKey: analysis.repository.uploadKey, commitSha: analysis.commitSha },
         this.workspace.dir,
-        { limits, demoDir: this.deps.demoDir, fetchCommit: this.deps.fetchCommit },
+        { limits, storage: this.deps.storage, demoDir: this.deps.demoDir, fetchCommit: this.deps.fetchCommit },
       );
       this.root = m.root;
       if (m.commitSha) await prisma.engineeringRun.update({ where: { id: this.run.id }, data: { commitSha: m.commitSha } });

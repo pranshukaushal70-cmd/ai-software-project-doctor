@@ -1,8 +1,9 @@
-import { access, cp, rename } from "node:fs/promises";
+import { cp, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { extractZipSafely, fetchCommit, uploadPath, type ZipExtractResult } from "@pd/analyzer";
+import { extractZipSafely, fetchCommit, type ZipExtractResult } from "@pd/analyzer";
 import type { RepositorySource } from "@pd/db";
 import { AppError, type AnalyzerLimits } from "@pd/shared";
+import { artifactStoreFromEnv, type ArtifactStore } from "@pd/storage";
 
 /**
  * Re-creates the source an analysis was made from, for the code engine (Phase 8).
@@ -34,13 +35,20 @@ export async function copyDemoProject(demoDir: string, dest: string): Promise<vo
 }
 
 /** Extracts an uploaded archive with the ingest safety limits. */
-export function extractUpload(limits: AnalyzerLimits, uploadKey: string, dest: string): Promise<ZipExtractResult> {
-  return extractZipSafely(uploadPath(limits.workspaceDir, uploadKey), dest, {
-    maxEntries: limits.maxZipEntries,
-    maxExtractedBytes: limits.maxExtractedBytes,
-    maxCompressionRatio: limits.maxCompressionRatio,
-    maxFileBytes: limits.maxFileBytes,
-  });
+export async function extractUpload(limits: AnalyzerLimits, uploadKey: string, dest: string, storage: ArtifactStore = artifactStoreFromEnv({ ...process.env, WORKSPACE_DIR: limits.workspaceDir })): Promise<ZipExtractResult> {
+  const archive = path.join(path.dirname(dest), `${uploadKey}.zip`);
+  const bytes = await storage.readUpload(uploadKey, limits.maxUploadBytes);
+  try {
+    await writeFile(archive, bytes, { flag: "wx", mode: 0o600 });
+    return await extractZipSafely(archive, dest, {
+      maxEntries: limits.maxZipEntries,
+      maxExtractedBytes: limits.maxExtractedBytes,
+      maxCompressionRatio: limits.maxCompressionRatio,
+      maxFileBytes: limits.maxFileBytes,
+    });
+  } finally {
+    await rm(archive, { force: true });
+  }
 }
 
 export interface MaterializeSource {
@@ -59,6 +67,7 @@ export interface Materialized {
 
 export interface MaterializeDeps {
   limits: AnalyzerLimits;
+  storage?: ArtifactStore;
   demoDir?: string;
   /** Test hook; defaults to the hardened fetchCommit. */
   fetchCommit?: typeof fetchCommit;
@@ -67,6 +76,7 @@ export interface MaterializeDeps {
 /** Rebuilds the analysed source inside `workspaceDir` (a fresh, per-run workspace). */
 export async function materializeRepository(src: MaterializeSource, workspaceDir: string, deps: MaterializeDeps): Promise<Materialized> {
   const { limits } = deps;
+  const storage = deps.storage ?? artifactStoreFromEnv({ ...process.env, WORKSPACE_DIR: limits.workspaceDir });
   switch (src.source) {
     case "GITHUB":
     case "GITLAB": {
@@ -85,9 +95,9 @@ export async function materializeRepository(src: MaterializeSource, workspaceDir
     case "ZIP": {
       // Archives of completed analyses are kept until the analysis is deleted (see uploads.ts);
       // analyses made before Phase 8 had theirs deleted after analysis.
-      const stored = src.uploadKey ? await access(uploadPath(limits.workspaceDir, src.uploadKey)).then(() => true, () => false) : false;
+      const stored = src.uploadKey ? await storage.hasUpload(src.uploadKey) : false;
       if (!stored) throw new AppError("CONFLICT", "The uploaded archive of this analysis is no longer stored; upload the project again");
-      const extracted = await extractUpload(limits, src.uploadKey!, path.join(workspaceDir, "src"));
+      const extracted = await extractUpload(limits, src.uploadKey!, path.join(workspaceDir, "src"), storage);
       return { root: extracted.root, commitSha: null };
     }
     case "DEMO": {

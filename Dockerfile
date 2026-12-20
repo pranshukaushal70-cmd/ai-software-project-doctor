@@ -35,6 +35,7 @@ COPY packages/engine/package.json packages/engine/
 COPY packages/reports/package.json packages/reports/
 COPY packages/sandbox/package.json packages/sandbox/
 COPY packages/shared/package.json packages/shared/
+COPY packages/storage/package.json packages/storage/
 COPY e2e/package.json e2e/
 COPY benchmarks/package.json benchmarks/
 
@@ -91,6 +92,8 @@ COPY demo/storefront demo/storefront
 ENV NODE_ENV=production WORKSPACE_DIR=/data/workspace DOCKER_CONFIG=/tmp/.docker
 RUN mkdir -p /data/workspace && chown node:node /data/workspace
 USER node
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:3001/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
 CMD ["node_modules/.bin/tsx", "apps/worker/src/index.ts"]
 
 # ---------------------------------------------------------------- migrate dependencies

@@ -15,6 +15,7 @@
     "@pd/analyzer": "*",
     "@pd/db": "*",
     "@pd/sandbox": "*",
+    "@pd/storage": "*",
     "@pd/shared": "*"
   }
 }

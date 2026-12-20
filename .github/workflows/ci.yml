@@ -45,6 +45,8 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - name: Dependency security audit
+        run: npm audit --audit-level=high
       - name: Generated Prisma client is up to date
         run: |
           npm run db:generate

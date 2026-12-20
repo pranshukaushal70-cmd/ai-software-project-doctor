@@ -17,6 +17,12 @@ describe("describeCloneFailure", () => {
 });
 
 describe("cloneRepository", () => {
+  it.each(["--upload-pack=x", "main..other", "main/.hidden", "main.lock", "main//other", "main.", ""])("rejects unsafe explicit branches before running git: %s", async (branch) => {
+    await expect(cloneRepository({ url: "https://github.com/o/r", branch, destDir: ".", depth: 1, timeoutMs: 1000 })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+  it("rejects invalid disk budgets before running git", async () => {
+    await expect(cloneRepository({ url: "https://github.com/o/r", maxBytes: -1, destDir: ".", depth: 1, timeoutMs: 1000 })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
   it("re-validates URLs and refuses non-https or foreign hosts before running git", async () => {
     await expect(cloneRepository({ url: "file:///etc", destDir: ".", depth: 1, timeoutMs: 1000 })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
     await expect(cloneRepository({ url: "https://internal.corp/o/r", destDir: ".", depth: 1, timeoutMs: 1000 })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });

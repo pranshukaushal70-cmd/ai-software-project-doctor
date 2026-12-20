@@ -4,6 +4,7 @@ import { CheckCircle2, FileArchive, FlaskConical, FolderGit2, FolderSearch, Load
 import { gradeFor } from "@pd/analyzer/scoring";
 import { GRADE_TONE } from "@/components/analysis/labels";
 import { PageHeader } from "@/components/page-header";
+import { RepositoryActions } from "@/components/repository-actions";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -110,13 +111,13 @@ export default async function DashboardPage() {
                 {latest && <StatusBadge status={latest.status} />}
               </div>
             );
-            return latest ? (
-              <Link key={repo.id} href={`/analysis/${latest.id}`} className="group block transition-colors hover:bg-muted/50 focus-visible:bg-muted/50">
+            return <div key={repo.id}>{latest ? (
+              <Link href={`/analysis/${latest.id}`} className="group block transition-colors hover:bg-muted/50 focus-visible:bg-muted/50">
                 {body}
               </Link>
             ) : (
-              <div key={repo.id}>{body}</div>
-            );
+              <div>{body}</div>
+            )}<RepositoryActions repositoryId={repo.id} failedAnalysisId={latest?.status === "FAILED" ? latest.id : undefined} /></div>;
           })}
         </Card>
         </>

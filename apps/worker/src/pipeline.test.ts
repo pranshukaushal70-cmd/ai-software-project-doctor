@@ -332,8 +332,8 @@ describe("runAnalysis", () => {
     await runAnalysis("an1", { prisma, limits, log: silentLog });
     expect(analysis).toMatchObject({ status: "FAILED", error: "Analysis failed due to an internal error" });
     expect(String(analysis.error)).not.toContain("simulated");
-    // Nothing can use the archive of a failed analysis, so it is deleted at once.
-    await expect(stat(uploadPath(workspaceDir, key))).rejects.toThrow();
+    // A transient failure can be retried without uploading again; the sweep expires failed uploads.
+    await expect(stat(uploadPath(workspaceDir, key))).resolves.toBeTruthy();
   });
 
   it("does not redo an analysis that already completed", async () => {

@@ -1,5 +1,40 @@
 # Testing (Phase 10)
 
+## December 2026 verification
+
+On Windows use `npm.cmd`/`npx.cmd` if PowerShell blocks the `.ps1` shims; do not
+weaken execution policy. Node v24.21.0 was used for this delivery.
+
+New regression suites cover clone process flags and final disk measurements,
+malformed URLs/nested GitLab groups, streamed body limits, history/retry/deletion
+ownership, session revocation, explicit branch/commit selection, worker roles,
+pending-job reconciliation and OpenAI-compatible structured-output contracts.
+Management UI tests exercise history loading, retry navigation, deletion confirmation
+and backend failures, and session revocation. They use deterministic fetch/DB mocks;
+they do not prove live database constraints or Docker isolation.
+
+The live baseline passed 874 unit tests with four Docker tests skipped. Later
+verification counts and exact outcomes are maintained in
+[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), rather than inferred from historical CI.
+The final suite passed 946 tests with four Docker tests skipped. A built local
+production server also passed nine HTTP smoke checks covering public pages,
+settings authentication, anonymous lifecycle/session APIs and cross-origin rejection;
+it ran on an ephemeral port with a matching APP_URL and was stopped after the checks.
+The production build requires access to Google Fonts under the existing `next/font`
+configuration. An allowed-network build passed with Next.js 16.5.3. Sandboxed builds
+without that access fail rather than silently changing typography.
+
+The detection benchmark executed with 97.3% precision, recall and F1 on its fixed
+fixtures. Those are fixture measurements, not a claim of accuracy on arbitrary code.
+An initial sandboxed benchmark failed resolving the Windows account through tsx;
+the unrestricted rerun succeeded.
+
+`npm run db:deploy` was attempted and failed with P1001 (PostgreSQL unavailable).
+`npm run e2e` was attempted and refused because the isolated `pd-e2e` web container
+was not running. Do not count either as passed. Run the documented Docker-enabled
+stack and both sandbox modes before production sign-off. No real provider call was
+made; billing or sensitive credentials require separate authorization.
+
 Three layers, from fast and isolated to slow and complete. Everything here is deterministic; the real-model evaluation
 is separate ([benchmark.md](benchmark.md)).
 

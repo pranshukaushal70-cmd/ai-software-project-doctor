@@ -1,0 +1,81 @@
+# Dedicated Linux VM only. This process consumes the existing BullMQ engineering queue and
+# executes user-approved tests. It has Docker API access; isolate this VM from valuable hosts.
+services:
+  sandbox-worker:
+    build: { context: ., target: worker }
+    image: project-doctor-sandbox-worker:local
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 2m
+    environment:
+      SERVICE_NAME: sandbox-worker
+      DATABASE_URL: ${DATABASE_URL:?Set a TLS-enabled PostgreSQL URL}
+      REDIS_URL: ${REDIS_URL:?Set a TLS-enabled Redis URL}
+      WORKER_ROLE: engineering
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+      ENGINE_CONCURRENCY: ${ENGINE_CONCURRENCY:-1}
+      WORKSPACE_DIR: /data/workspace
+      AI_PROVIDER: ${AI_PROVIDER:?Set the selected provider}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      GEMINI_THINKING_LEVEL: ${GEMINI_THINKING_LEVEL:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      XAI_MODEL: ${XAI_MODEL:-}
+      XAI_BASE_URL: ${XAI_BASE_URL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      AI_MAX_REQUESTS: ${AI_MAX_REQUESTS:-}
+      ARTIFACT_STORAGE_DRIVER: s3
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_REGION: ${S3_REGION:?Set the S3-compatible region}
+      S3_BUCKET: ${S3_BUCKET:?Set the private artifact bucket}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Set worker-scoped S3 credentials}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Set worker-scoped S3 credentials}
+      S3_SESSION_TOKEN: ${S3_SESSION_TOKEN:-}
+      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-false}
+      S3_PREFIX: ${S3_PREFIX:-project-doctor}
+      S3_REQUEST_TIMEOUT_MS: ${S3_REQUEST_TIMEOUT_MS:-30000}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-50}
+      MAX_EXTRACTED_MB: ${MAX_EXTRACTED_MB:-500}
+      MAX_ZIP_ENTRIES: ${MAX_ZIP_ENTRIES:-20000}
+      MAX_COMPRESSION_RATIO: ${MAX_COMPRESSION_RATIO:-100}
+      MAX_FILE_KB: ${MAX_FILE_KB:-1024}
+      CLONE_TIMEOUT_SECONDS: ${CLONE_TIMEOUT_SECONDS:-120}
+      CLONE_DEPTH: ${CLONE_DEPTH:-500}
+      OSV_ENABLED: "false"
+      SANDBOX_ENABLED: "true"
+      SANDBOX_INSTALL_ENABLED: "false"
+      SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-runsc}
+      SANDBOX_IMAGE_NODE: ${SANDBOX_IMAGE_NODE:-}
+      SANDBOX_IMAGE_PYTHON: ${SANDBOX_IMAGE_PYTHON:-}
+      SANDBOX_TIMEOUT_SECONDS: ${SANDBOX_TIMEOUT_SECONDS:-300}
+      SANDBOX_INSTALL_TIMEOUT_SECONDS: ${SANDBOX_INSTALL_TIMEOUT_SECONDS:-300}
+      SANDBOX_MEMORY_MB: ${SANDBOX_MEMORY_MB:-1024}
+      SANDBOX_CPUS: ${SANDBOX_CPUS:-1}
+      SANDBOX_PIDS: ${SANDBOX_PIDS:-256}
+      DOCKER_CONFIG: /tmp/.docker
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      - sandbox-workspace:/data/workspace
+      - ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock
+    group_add:
+      - "${DOCKER_SOCKET_GID:?Set the Docker socket group id for the node user}"
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: ${SANDBOX_WORKER_CPUS:-2}
+    mem_limit: ${SANDBOX_WORKER_MEMORY_MB:-4096}m
+    pids_limit: ${SANDBOX_WORKER_PIDS:-256}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+volumes:
+  sandbox-workspace:

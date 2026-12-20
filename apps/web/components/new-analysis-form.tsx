@@ -37,8 +37,11 @@ export function NewAnalysisForm({ maxUploadMb, zipUploadsEnabled }: { maxUploadM
     setError(null);
     let init: RequestInit;
     if (tab === "url") {
-      const url = String(new FormData(e.currentTarget).get("url") ?? "");
-      init = { method: "POST", body: JSON.stringify({ url, mode: "LOCAL_ONLY" }) };
+      const values = new FormData(e.currentTarget);
+      const url = String(values.get("url") ?? "");
+      const branch = String(values.get("branch") ?? "").trim() || undefined;
+      const commitSha = String(values.get("commitSha") ?? "").trim() || undefined;
+      init = { method: "POST", body: JSON.stringify({ url, branch, commitSha, mode: "LOCAL_ONLY" }) };
     } else {
       if (!file) return setError("Choose a .zip file to upload");
       if (file.size > maxUploadMb * 1024 * 1024) return setError(`Archives are limited to ${maxUploadMb} MB`);
@@ -102,6 +105,16 @@ export function NewAnalysisForm({ maxUploadMb, zipUploadsEnabled }: { maxUploadM
               <p className="text-xs text-muted-foreground">
                 Add <code className="font-mono">/tree/&lt;branch&gt;</code> to analyse a specific branch.
               </p>
+              <details className="mt-2">
+                <summary className="cursor-pointer text-sm text-muted-foreground">Branch or exact commit</summary>
+                <div className="mt-3 grid gap-3">
+                  <Label htmlFor="branch">Branch (optional)</Label>
+                  <Input id="branch" name="branch" maxLength={200} placeholder="Default branch" className="font-mono" />
+                  <Label htmlFor="commitSha">Commit SHA (optional)</Label>
+                  <Input id="commitSha" name="commitSha" minLength={40} maxLength={64} pattern="([0-9a-f]{40}|[0-9a-f]{64})" placeholder="Full commit SHA" className="font-mono" />
+                  <p className="text-xs text-muted-foreground">An exact commit takes precedence over the branch. The host must still make that commit available.</p>
+                </div>
+              </details>
             </div>
           ) : (
             <div>

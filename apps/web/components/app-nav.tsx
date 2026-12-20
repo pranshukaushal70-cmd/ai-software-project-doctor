@@ -9,6 +9,7 @@ const LINKS = [
   { href: "/new", label: "New analysis", also: [] },
   { href: "/planner", label: "Planner", also: [] },
   { href: "/reports", label: "Reports", also: [] },
+  { href: "/settings", label: "Settings", also: [] },
 ];
 
 /** A link is active on its own page and below it; analyses belong to Repositories. */
