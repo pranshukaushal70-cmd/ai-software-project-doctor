@@ -1,5 +1,8 @@
 # Deployment (Phase 10)
 
+For a strict ₹0 budget, start with the [free hosting runbook](free-hosting.md).
+Railway configuration is retained for separately approved environments.
+
 ## December 2026 deployment additions
 
 Use the existing web, worker and migrate image targets. `WORKER_ROLE=all` is backward
@@ -184,7 +187,39 @@ container is its own Railway service, and a Railway volume belongs to one servic
 Dockerfile declares `ARG APP_TARGET=migrate` and ends with `FROM ${APP_TARGET}`. Set `APP_TARGET=web`, `worker` or
 `migrate` as a service build variable for each Railway service. Railway documents passing declared Dockerfile `ARG`
 values from build-time variables ([Dockerfiles](https://docs.railway.com/builds/dockerfiles)); leave the Dockerfile path
-at the repository-root `Dockerfile`. No separate `railway.toml` or `railway.json` is required for this setup.
+at the repository-root `Dockerfile`. In each service's settings, select its
+[custom config file](https://docs.railway.com/config-as-code) from the table below.
+These files configure the builder, restart policy and web readiness check. Set
+`APP_TARGET` separately in Railway before building. The Dockerfile defaults to the migration target.
+
+| Service | Config file path |
+|---|---|
+| web | `/deploy/railway/web.json` |
+| worker | `/deploy/railway/worker.json` |
+| migrate | `/deploy/railway/migrate.json` |
+
+### Connect an existing staging environment
+
+Use the [Railway CLI](https://docs.railway.com/cli) from the repository root.
+On Windows, use `railway.cmd` if PowerShell blocks npm scripts. With the local
+temporary install, set `$railway = '.\.tmp\railway-cli\node_modules\.bin\railway.cmd'`
+and use `& $railway` in place of `railway`. Never paste tokens into Git or chat.
+
+```sh
+railway login
+railway whoami
+railway list
+railway link --project <existing-project-id> --environment staging
+railway status
+```
+
+Verify the project, environment, approved capacity and costs before provisioning or building.
+Stop if any action would incur new charges. Keep automatic deploys off until migration order
+is controlled. Use the same reviewed Git revision for all three services, with the repository
+root as the build context. The custom config files must exist on that revision. Create or use
+**isolated staging** Postgres and Redis instances with persistent volumes. Check Redis
+`maxmemory-policy=noeviction` and persistence before starting BullMQ. Never point staging
+at a production database, queue or object prefix.
 
 | Service | Source | `APP_TARGET` | Networking | Health check | Restart policy |
 |---|---|---|---|---|---|
@@ -202,9 +237,19 @@ Leave the start commands empty (each image has its own) and run one replica of e
 | Service | Variables |
 |---|---|
 | `web` | `APP_TARGET=web`, `PORT`, `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `APP_URL`, `TRUST_PROXY`, `SIGNUP_ENABLED`, `ZIP_UPLOADS_ENABLED=false`, `SANDBOX_ENABLED=false`, `AI_PROVIDER` and selected provider settings, `LOG_LEVEL` |
-| `worker` | `APP_TARGET=worker`, `WORKER_ROLE=all`, `DATABASE_URL`, `REDIS_URL`, `SANDBOX_ENABLED=false`, same AI provider settings as web, `WORKER_CONCURRENCY`, `ENGINE_CONCURRENCY`, `CLONE_TIMEOUT_SECONDS`, `CLONE_DEPTH`, `OSV_ENABLED`, `LOG_LEVEL` |
+| `worker` | `APP_TARGET=worker`, `WORKER_ROLE=all`, `DATABASE_URL`, `REDIS_URL`, `SANDBOX_ENABLED=false`, same AI provider settings as web, `WORKER_CONCURRENCY=1`, `ENGINE_CONCURRENCY=1`, `CLONE_TIMEOUT_SECONDS=120`, `CLONE_DEPTH=500`, `OSV_ENABLED=false`, `LOG_LEVEL=info` |
 | `migrate` | `APP_TARGET=migrate`, `DATABASE_URL` |
 
+- With services named Postgres and Redis, set `DATABASE_URL=${{Postgres.DATABASE_URL}}`
+  and `REDIS_URL=${{Redis.REDIS_URL}}` via Railway references. Verify the referenced hosts
+  are private. Give migrate only the database reference and its target. Set a fresh
+  random `JWT_SECRET` (at least 32 random bytes encoded as hex) on web only.
+  Keep secrets in service variables, never in `NEXT_PUBLIC_*`, Docker build arguments or JSON.
+- For web and worker explicitly set `ZIP_UPLOADS_ENABLED=false`, `ARTIFACT_STORAGE_DRIVER=local`,
+  `SANDBOX_ENABLED=false` and `SANDBOX_INSTALL_ENABLED=false`. Use `AI_PROVIDER=gemini`,
+  `GEMINI_MODEL=gemini-3.5-flash-lite` (previously tested locally, verify availability),
+  `AI_MAX_REQUESTS=3` and a dedicated `GEMINI_API_KEY` only when zero-cost access is confirmed.
+  The cap resets on process restart. Keep provider calls off until authorized.
 - `PORT=3000` on `web`, matching the domain's target port: the server listens on `PORT`, which Railway may otherwise
   set to its own value. `APP_URL` must be the exact public origin (`https://<name>.up.railway.app`): every POST,
   including sign-in, is checked against it.
@@ -215,8 +260,7 @@ Leave the start commands empty (each image has its own) and run one replica of e
   enable provider-side encryption and require TLS. Use separate
   web credentials (`PutObject`, `GetObject` for HEAD, `DeleteObject`) and worker credentials (`GetObject`, `DeleteObject`,
   `ListBucket` restricted to the configured prefix). `S3_FORCE_PATH_STYLE=true` is for providers such as MinIO.
-- Enable `ZIP_UPLOADS_ENABLED=true` on staging web to verify upload, analysis, retry and deletion with the real provider
-  and separate web and worker keys. Enable it on production web after that check passes.
+- Keep ZIP off on the public staging web until the isolated storage checks below pass.
 - Keep `SANDBOX_ENABLED=false` and `SANDBOX_INSTALL_ENABLED=false` during the initial deployment. The Railway worker
   handles planning and patches for review with its Docker socket unmounted.
 - To enable the sandbox, first verify the VM against isolated staging queues. Pause new engineering submissions
@@ -230,9 +274,21 @@ Leave the start commands empty (each image has its own) and run one replica of e
 - `TRUST_PROXY=false` unless Railway's proxy is confirmed to overwrite `X-Forwarded-For`; until then the per-IP limits
   apply to all clients together.
 
-**Order.** Provision Postgres and Redis, run `migrate` and check that it exits with code 0, then deploy `worker` and
-`web`. For a release with new migrations, run `migrate` again before redeploying the others. Railway health checks
-run only during a deploy; nothing watches the worker afterwards.
+**Order.** Back up Postgres, confirm Redis is ready, then deploy only `migrate`.
+Its image runs `/app/node_modules/.bin/prisma migrate deploy` in `/app/packages/db`.
+Require exit 0 and check for unfinished migrations. Deploy `worker`, verify both queue-ready
+log entries and run the loopback probe below inside the worker. Then deploy `web`.
+Expose only the web domain. Repeat the migration gate before every release. Do not set
+an extra start command or put migrations in every replica.
+
+```sh
+node -e "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+curl -fsS https://<staging-host>/api/health
+```
+
+Expect HTTP 200 with database and Redis both `ok`. Railway's [HTTP health checks](https://docs.railway.com/deployments/healthchecks)
+continue after deployment for non-serverless services. Keep the worker always running.
+Its probe listens on loopback, so monitor it separately alongside queue age and completions.
 
 Private service references use Railway's private DNS (`SERVICE_NAME.railway.internal`) and remain inside that
 environment's private network ([Private Networking](https://docs.railway.com/networking/private-networking)). Reference
@@ -246,7 +302,61 @@ Leave ZIP disabled until actual provider credentials are configured and the end-
 Public GitHub URL analysis uses worker-local temporary storage. Do not mount the same database or workspace volume into
 multiple services.
 
-**Sandbox hosting.** `docker-compose.sandbox-worker.yml` prepares the existing worker image on a dedicated hardened
+### Staging acceptance and rollback
+
+1. Keep signup closed except during a restricted bootstrap window. Register two controlled
+   accounts, close signup, sign out and back in. Check the cookie for Secure, HttpOnly
+   and SameSite=Lax. Expect 401 from anonymous `GET /api/repositories`, 403 from
+   foreign-origin writes and 404 from the second account reading the first account's analysis.
+2. Submit a small public GitHub URL, wait for COMPLETED and check its health score,
+   findings and history. Restart the idle worker and verify its probe and another job.
+   Reopen the prior analysis after a fresh login. Verify ZIP submission returns 403.
+3. On a public fixture approved for transmission, select a real finding, request a Gemini
+   plan, verify its evidence and approve the scope. Check the generated diff and download
+   patch and report. With the sandbox disabled there must be no test execution.
+4. Record revision, migration state, timestamps, request IDs and outcomes without
+   credentials, source code or prompts. Alert on repeated 503 responses, failed jobs,
+   rising queue age, Redis eviction, database space, provider errors and budget usage.
+5. On failure close signup, ZIP and sandbox gates, pause submissions, drain active jobs
+   and retain logs. Redeploy the previous known-good **schema-compatible** worker and
+   web revisions with their prior settings. Recheck both probes and a fresh analysis.
+   For incompatible schemas stop writes and use a reviewed forward migration or
+   [restore to a separate database](DATABASE.md). Never reset a shared database or
+   replay pending engineering approvals automatically.
+
+### Private staging storage
+
+For AWS S3 select a private, encrypted bucket with public access blocked and TLS required.
+Use `ARTIFACT_STORAGE_DRIVER=s3`, `S3_BUCKET=<staging-bucket>`, `S3_REGION=<bucket-region>`,
+`S3_PREFIX=staging/project-doctor`, `S3_FORCE_PATH_STYLE=false`, `S3_REQUEST_TIMEOUT_MS=30000`
+and `MAX_UPLOAD_MB=50` consistently. Leave `S3_ENDPOINT` unset for AWS. Set separate
+`S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` per service, plus `S3_SESSION_TOKEN`
+for temporary credentials. Rotate before expiry. Restrict policies to these actions:
+
+| Principal | Object actions on `arn:aws:s3:::<staging-bucket>/staging/project-doctor/uploads/*` | Bucket action |
+|---|---|---|
+| web | `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` | none |
+| analysis or combined worker | `s3:GetObject`, `s3:DeleteObject` | `s3:ListBucket` on bucket ARN with `StringEquals` for `s3:prefix=staging/project-doctor/uploads/` |
+| engineering-only VM | `s3:GetObject` | none |
+
+For [Cloudflare R2](https://developers.cloudflare.com/r2/api/s3/tokens/) use
+`S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com` and `S3_REGION=auto`.
+Use a dedicated bucket per environment. Standard R2 object read/write tokens grant
+broader permissions than these AWS policies. Prefer AWS for strict action separation.
+
+Keep public ZIP intake disabled. In an isolated staging environment, put a small
+controlled ZIP through the web identity, verify HEAD, read it as the worker, compare
+bytes and reject it with a smaller read limit. Check missing, oversized and stalled
+responses, denied cross-prefix access, then delete only the test object. A denied
+HEAD can return 403 without ListBucket. Confirm deletion as the listing worker.
+With restricted staging access test ZIP analysis, failed-analysis retry within 24 hours,
+and owned repository deletion. Check the hourly sweep after its one-hour grace period.
+Enable public ZIP intake only after these checks succeed. Disable intake first on
+rollback and keep the old bucket and worker credentials available for existing jobs.
+
+### Dedicated sandbox host
+
+`docker-compose.sandbox-worker.yml` prepares the existing worker image on a dedicated hardened
 Linux VM. It consumes the existing BullMQ engineering queue, uses worker-scoped S3 credentials, binds health to
 loopback only and publishes no ports. Set `DOCKER_SOCKET_GID` for the host socket group. Install and test gVisor before
 using the compose default `SANDBOX_RUNTIME=runsc`; otherwise explicitly set `runc` only on a dedicated disposable VM.
@@ -256,9 +366,41 @@ Do not mount host paths into test containers; the existing driver copies each ap
 Before enabling tests on the Railway web, verify the complete sandbox test on staging: approval gate, no-network test
 container, resource/time limits, cleanup, cancellation and worker restart recovery. Keep `SANDBOX_INSTALL_ENABLED=false`
 unless the separately approved dependency install path is validated. Railway's private DNS is not reachable from an
-external VM by default. Establish a site-to-site tunnel or use a supported provider TCP proxy with TLS (`sslmode=require`
-for PostgreSQL, `rediss://` for Redis) and strict source-IP allowlists before connecting that worker. The actual Railway
-project, external host and provider endpoints were not available for live verification here.
+external VM by default. Establish an approved private route with working DNS first.
+Use verifiable server certificates (`sslmode=verify-full` for PostgreSQL and `rediss://`
+for Redis) and restrict access to the VM. Do not disable certificate verification.
+If private TLS endpoints and authenticated Redis are unavailable, leave the VM offline.
+
+On a dedicated, patched Linux VM with Docker Engine, Compose v2 and gVisor, deny inbound
+access except managed administration. Use a clean checkout of the reviewed revision.
+Install a mode 0600 file at `/etc/project-doctor/sandbox.env` outside the checkout.
+Set `DATABASE_URL`, `REDIS_URL`, `AI_PROVIDER`, provider key, model, request cap and
+the engineering S3 settings above. Use only isolated staging resources for rehearsal.
+The VM Compose file enables tests immediately on its queue. Drain the combined worker
+and switch it to analysis-only first. Keep web approvals disabled until verification.
+
+```sh
+set -eu
+export DOCKER_SOCKET_PATH=/var/run/docker.sock
+test -S "$DOCKER_SOCKET_PATH"
+export DOCKER_SOCKET_GID="$(stat -c %g "$DOCKER_SOCKET_PATH")"
+export SANDBOX_RUNTIME=runsc
+docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'
+dc() { docker compose --env-file /etc/project-doctor/sandbox.env -f docker-compose.sandbox-worker.yml "$@"; }
+dc config --quiet
+dc build sandbox-worker
+dc up -d --no-build --wait --wait-timeout 120 sandbox-worker
+dc ps
+dc exec -T sandbox-worker node -e "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+```
+
+Check actual execution on a restricted staging web with an approved test fixture.
+Verify the run uses `runsc`, a digest-pinned image, non-root test user, read-only
+root, no host paths or inherited credentials, no network, 1 CPU, 1024 MiB, 256 PIDs
+and a 300-second test timeout. Check forced timeout and cleanup. Keep installation
+disabled. To roll back, disable approvals, drain jobs, run `dc stop sandbox-worker`
+and restore `WORKER_ROLE=all` with sandbox off on Railway. Never run competing
+engineering consumers with different execution policies.
 
 **Cost.** Four always-on Railway services (web, analysis worker, Postgres, Redis), one migration run per release, plus
 the separately hosted engineering VM when sandbox execution is enabled. Set a project usage limit before any paid deploy.

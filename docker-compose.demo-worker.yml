@@ -1,0 +1,50 @@
+# Standalone. Do not combine with docker-compose.yml. This worker runs on demand.
+name: project-doctor-demo
+x-limits: &limits
+  read_only: true
+  tmpfs: ["/tmp:size=256m"]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  pids_limit: 256
+  cpus: 1.5
+  mem_limit: 3g
+  restart: "no"
+  logging:
+    driver: local
+    options: { max-size: "10m", max-file: "2" }
+
+services:
+  migrate:
+    <<: *limits
+    profiles: [migration]
+    build: { context: ., target: migrate }
+    environment:
+      DATABASE_URL: ${NEON_DIRECT_URL:?Provide the direct Neon PostgreSQL URI with TLS}
+
+  worker:
+    <<: *limits
+    build: { context: ., target: worker }
+    init: true
+    stop_grace_period: 2m
+    environment:
+      DATABASE_URL: ${NEON_POOLED_URL:?Provide the pooled Neon PostgreSQL URI with TLS}
+      REDIS_URL: ${UPSTASH_TLS_URL:?Provide a rediss URI, not the REST endpoint}
+      WORKER_ROLE: all
+      WORKER_CONCURRENCY: "1"
+      ENGINE_CONCURRENCY: "1"
+      AI_PROVIDER: ${FREE_AI_PROVIDER:-baseline}
+      GEMINI_API_KEY: ${FREE_GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${FREE_GEMINI_MODEL:-gemini-3.5-flash-lite}
+      AI_MAX_REQUESTS: "3"
+      ARTIFACT_STORAGE_DRIVER: local
+      ZIP_UPLOADS_ENABLED: "false"
+      SANDBOX_ENABLED: "false"
+      SANDBOX_INSTALL_ENABLED: "false"
+      OSV_ENABLED: "false"
+      CLONE_DEPTH: "50"
+      CLONE_TIMEOUT_SECONDS: "90"
+      MAX_EXTRACTED_MB: "100"
+    volumes:
+      - scratch:/data/workspace
+volumes:
+  scratch:

@@ -41,6 +41,13 @@ COPY benchmarks/package.json benchmarks/
 
 # ---------------------------------------------------------------- all dependencies (build, migrate)
 FROM manifests AS deps
+# Some tree-sitter grammars lack Linux ARM64 prebuilds. Compile them here only.
+# Runtime images use the grammar WASM and never inherit this toolchain.
+ARG TARGETARCH
+RUN if [ "$TARGETARCH" = arm64 ]; then \
+      apt-get update && apt-get install -y --no-install-recommends python3 make g++ \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
 # `prisma generate` runs on install and needs the schema; the generated client is also committed.
 COPY packages/db/prisma packages/db/prisma
 COPY packages/db/prisma.config.ts packages/db/

@@ -149,6 +149,7 @@ the container stack with `docker-compose.sandbox.yml` ([docs/deployment.md](docs
 To present the whole workflow, follow the [demo runbook](docs/demo.md): which repository to use for each part, what to
 check beforehand, and an offline fallback with a model stub.
 
+For a ₹0 public demo, see [Oracle Always Free and the on-demand Render fallback](docs/free-hosting.md).
 For Railway and the separately hosted Docker-enabled engineering worker, follow [docs/deployment.md](docs/deployment.md).
 The dedicated worker compose definition is [docker-compose.sandbox-worker.yml](docker-compose.sandbox-worker.yml); it
 publishes no port and mounts the Docker socket only into the worker container on that host.

@@ -1,0 +1,17 @@
+{
+	admin off
+	skip_install_trust
+	servers {
+		protocols h1 h2
+	}
+}
+
+{$PUBLIC_HOST} {
+	header Strict-Transport-Security "max-age=86400"
+	request_body {
+		max_size 12MB
+	}
+	reverse_proxy web:3000 {
+		header_up X-Real-IP {remote_host}
+	}
+}
